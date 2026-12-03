@@ -735,7 +735,8 @@ other items are still added.
 
 `issue set <id>` changes an item. Only the fields you send change. An empty
 value clears a field. `--note "…"` adds a line to the item's history. Every
-status change goes into the history too, with who made it.
+status change goes into the history too, with who made it. When the command
+runs outside a Claude Code session and has no `--by`, the history says `cli`.
 
 There is no `issue delete`. Only you can delete an item, from the tab.
 

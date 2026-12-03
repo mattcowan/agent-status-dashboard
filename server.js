@@ -33,7 +33,10 @@ const issueStore = new issues.IssueStore();
 // (and an optional --by label); the tab sends by: 'dashboard'. A session id is
 // turned into its card's project label here, so the history reads
 // "gutenberg" rather than a uuid, and the id is kept to find the card.
-function issueWho(body) {
+function issueWho(raw) {
+  // The body is not checked yet: JSON null or an array reaches here, and the
+  // store answers it with a 400.
+  const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const who = { by: typeof body.by === 'string' ? body.by : '', session: typeof body.session === 'string' ? body.session : '' };
   if (!who.by && who.session) {
     const card = store.getCardAnywhere(who.session);
@@ -136,8 +139,8 @@ function serveStatic(req, res, pathname) {
 async function handleApi(req, res, pathname, query) {
   const method = req.method;
 
-  // Reads are open; every write has to come from a trusted origin on a loopback
-  // host. The rule and its reasoning live in lib/origin.js, where they can be
+  // A read needs a loopback Host; every write has to come from a trusted origin
+  // on a loopback host. The rule and its reasoning live in lib/origin.js, where they can be
   // tested without standing a server up.
   if (!origin.allowsRequest(method, req)) {
     return sendJson(res, 403, { error: 'forbidden' });

@@ -434,11 +434,16 @@ function issueFlags(args) {
   return out;
 }
 
-function issueWho(args) {
+// Who made the change, for the item's history. A session sends its id; with no
+// session and no --by (a person at a terminal), the entry says "cli" rather
+// than nothing. A by or session inside the --file JSON (`body`) still counts.
+function issueWho(args, body) {
   const who = {};
   if (typeof args.by === 'string') who.by = args.by;
   const s = args.session || envSessionId();
   if (s) who.session = s;
+  const fromBody = body && typeof body === 'object' && (body.by || body.session);
+  if (!who.by && !who.session && !fromBody) who.by = 'cli';
   return who;
 }
 
@@ -463,7 +468,7 @@ async function issueCommand() {
     }
     let failed = 0;
     for (const item of items) {
-      const r = await request('POST', '/api/issues', Object.assign({}, item, issueWho(args)));
+      const r = await request('POST', '/api/issues', Object.assign({}, item, issueWho(args, item)));
       if (r.ok && r.json && r.json.issue) {
         process.stdout.write('[status] added ' + r.json.issue.id + ' (' + r.json.issue.status + ') — ' + r.json.issue.title + '\n');
       } else {
@@ -485,7 +490,7 @@ async function issueCommand() {
       if (!r.value || typeof r.value !== 'object' || Array.isArray(r.value)) fail(args.file + ' must hold one JSON object.');
       patch = Object.assign({}, r.value, patch);
     }
-    const r = await request('POST', '/api/issues/' + encodeURIComponent(id), Object.assign(patch, issueWho(args)));
+    const r = await request('POST', '/api/issues/' + encodeURIComponent(id), Object.assign(patch, issueWho(args, patch)));
     if (!r.ok) fail('not changed: ' + ((r.json && r.json.error) || ('HTTP ' + r.status)));
     process.stdout.write('[status] ' + (r.json.unchanged ? 'no change to ' : 'updated ') + id + ' (' + r.json.issue.status + ')\n');
     process.exit(0);

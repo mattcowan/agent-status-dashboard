@@ -1338,6 +1338,13 @@ let issuesSig = '';
 let issuesPending = false;
 let issuesSubText = '';
 let editingIssue = null;
+// Raised each time the edit dialog opens, so a save that finishes late closes
+// the dialog only if it is still the same edit.
+let issueEditSession = 0;
+// A status picked in an item's select but not saved yet, by item id. A
+// rebuild draws the select from this, so a refresh while focus is on Save
+// status does not reset the choice.
+const issueStatusDrafts = new Map();
 
 function issueStatusLabel(kind, key) {
   const list = (state.issueMeta.statuses && state.issueMeta.statuses[kind]) || [];
@@ -1497,6 +1504,10 @@ function renderIssues(force) {
   issuesSig = sig;
   issuesPending = false;
   const focusKey = inList && active.dataset ? active.dataset.focusKey : null;
+  // The open item is kept by state.openIssues; the sections inside it (starter
+  // prompt, draft text, history) are kept here, by their summary's focus key.
+  const openParts = new Set(Array.from(listEl.querySelectorAll('details.issue details[open] > summary[data-focus-key]'))
+    .map((s) => s.dataset.focusKey));
   listEl.innerHTML = '';
   if (!shown.length) {
     listEl.appendChild(el('p', { class: 'col-empty', text: total
@@ -1504,6 +1515,11 @@ function renderIssues(force) {
       : 'Nothing is tracked yet. A session adds an item with status.js issue add.' }, []));
   }
   shown.forEach((i) => listEl.appendChild(issueNode(i)));
+  if (openParts.size) {
+    listEl.querySelectorAll('details.issue details > summary[data-focus-key]').forEach((s) => {
+      if (openParts.has(s.dataset.focusKey)) s.parentElement.open = true;
+    });
+  }
   if (focusKey) {
     const n = Array.from(listEl.querySelectorAll('[data-focus-key]')).find((x) => x.dataset.focusKey === focusKey);
     if (n) n.focus();
@@ -1646,19 +1662,34 @@ function issueActions(i) {
 function issueStatusForm(i) {
   const id = 'st-' + i.id;
   const sel = el('select', { id: id, 'data-focus-key': 'st:' + i.id }, []);
-  ((state.issueMeta.statuses || {})[i.kind] || []).forEach((s) => {
+  const statuses = (state.issueMeta.statuses || {})[i.kind] || [];
+  const draft = issueStatusDrafts.get(i.id);
+  const picked = draft && statuses.some((s) => s.key === draft) ? draft : i.status;
+  statuses.forEach((s) => {
     const o = el('option', { value: s.key }, [s.label]);
-    if (s.key === i.status) o.selected = true;
+    if (s.key === picked) o.selected = true;
     sel.appendChild(o);
+  });
+  sel.addEventListener('change', () => {
+    if (sel.value === i.status) issueStatusDrafts.delete(i.id); else issueStatusDrafts.set(i.id, sel.value);
   });
   // A Save button rather than saving on change: on Windows, arrowing through a
   // closed <select> fires change on every step, which would write a status
   // (and a history line) for each option passed on the way.
   const save = el('button', { type: 'button', class: 'small', 'data-focus-key': 'stsave:' + i.id, onclick: async () => {
     if (sel.value === i.status) { issueSay('The status is already ' + issueStatusLabel(i.kind, i.status) + '.'); return; }
-    const r = await api('POST', '/api/issues/' + encodeURIComponent(i.id), { status: sel.value, by: 'dashboard' });
+    const value = sel.value;
+    let r;
+    try {
+      r = await api('POST', '/api/issues/' + encodeURIComponent(i.id), { status: value, by: 'dashboard' });
+    } catch (_) {
+      // No answer from the server: the status may or may not have changed.
+      issueSay('The dashboard server did not answer. The status may not be saved. Refresh the page to see the current status.');
+      return;
+    }
     if (!r.ok) { issueSay((r.json && r.json.error) || 'The status could not be saved.'); return; }
-    issueSay('Status saved: ' + issueStatusLabel(i.kind, sel.value) + '.');
+    issueStatusDrafts.delete(i.id);
+    issueSay('Status saved: ' + issueStatusLabel(i.kind, value) + '.');
     await refreshIssues();
     refresh();
   } }, ['Save status']);
@@ -1767,9 +1798,21 @@ async function deleteIssue(i) {
   // confirm() is modal and keyboard-safe, and a delete here cannot be undone:
   // the CLI has no delete, so this is the only way an item goes away.
   if (!window.confirm('Delete "' + i.title + '"? This cannot be undone.')) return;
-  const r = await api('DELETE', '/api/issues/' + encodeURIComponent(i.id));
-  if (!r.ok) { issueSay('The item could not be deleted.'); return; }
+  let r;
+  try {
+    r = await api('DELETE', '/api/issues/' + encodeURIComponent(i.id));
+  } catch (_) {
+    // No answer: keep the item shown until a refresh says otherwise.
+    issueSay('The dashboard server did not answer. The item may not be deleted. Refresh the page to see the current list.');
+    return;
+  }
+  if (!r.ok) {
+    issueSay(r.status === 404 ? 'The item is already deleted.' : ((r.json && r.json.error) || 'The item could not be deleted.'));
+    if (r.status === 404) { await refreshIssues(); refresh(); }
+    return;
+  }
   state.openIssues.delete(i.id);
+  issueStatusDrafts.delete(i.id);
   issueSay('Deleted "' + i.title + '".');
   await refreshIssues();
   document.getElementById('issuesSection').focus();
@@ -1780,6 +1823,7 @@ function openIssueEdit(i) {
   const dlg = document.getElementById('issueEditDialog');
   if (!dlg || dlg.open) return;
   editingIssue = i;
+  issueEditSession += 1;
   const set = (id, v) => { document.getElementById(id).value = v || ''; };
   document.getElementById('issueEditTitle').textContent = 'Edit ' + ({ bug: 'bug', upstream: 'upstream bug', security: 'security report' }[i.kind] || 'item');
   document.getElementById('issueEditId').textContent = i.id;
@@ -1817,6 +1861,7 @@ async function saveIssueEdit(e) {
   const dlg = document.getElementById('issueEditDialog');
   const errEl = document.getElementById('issueEditError');
   if (!editingIssue) { dlg.close(); return; }
+  const session = issueEditSession;
   const v = (id) => document.getElementById(id).value;
   errEl.textContent = '';
   let r;
@@ -1830,6 +1875,8 @@ async function saveIssueEdit(e) {
       by: 'dashboard',
     });
   } catch (_) { r = { ok: false, json: null }; }
+  // Another edit owns the dialog now: its fields are not this save's to mark.
+  if (session !== issueEditSession) { if (r.ok) { await refreshIssues(); refresh(); } return; }
   if (!r.ok) {
     errEl.textContent = (r.json && r.json.error) || 'The item could not be saved.';
     // Put focus on the box the message names, when it names one.
@@ -1844,7 +1891,9 @@ async function saveIssueEdit(e) {
   }
   await refreshIssues();
   refresh();
-  dlg.close();
+  // The user can cancel while the save runs and open another item's edit; a
+  // late finish must not close that one.
+  if (session === issueEditSession) dlg.close();
 }
 
 (function wireIssues() {

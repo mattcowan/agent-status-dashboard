@@ -305,10 +305,12 @@ One file, no framework, no build. Conventions in force:
 ### The write gate
 
 `lib/origin.js` decides it, `server.js` applies it **once** at the top of
-`handleApi()`. Reads are open; every other method needs a trusted `Origin`
-(exact match against this server's own two origins, or absent — which is how
-the non-browser CLI gets through) *and* a loopback `Host` (which is what
-defeats DNS rebinding).
+`handleApi()`. A GET needs a loopback `Host` only (no CORS headers, so another
+origin cannot read a response, but a DNS-rebinding page can, and
+`/api/issues` holds unreported security details). Every other method needs a
+trusted `Origin` (exact match against this server's own two origins, or
+absent — which is how the non-browser CLI gets through) *and* a loopback
+`Host` (which is what defeats DNS rebinding).
 
 The single check point is the design: it started life guarding only
 `open-folder`, and `DELETE /api/cards/:id` sat unprotected because a

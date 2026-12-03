@@ -43,14 +43,23 @@ test('a cross-origin page cannot write', () => {
   );
 });
 
-test('reads stay open, writes do not', () => {
+test('reads need no trusted Origin, writes do', () => {
   const hostile = req({ origin: 'https://evil.example', host: HOST });
   assert.equal(origin.allowsRequest('GET', hostile, PORT), true,
-    'GET is exempt — the board is fetched on a timer and leaks nothing local script cannot already see');
+    'GET needs no trusted Origin — without CORS headers another origin cannot read the response');
   for (const method of ['POST', 'DELETE', 'PUT', 'PATCH']) {
     assert.equal(origin.allowsRequest(method, hostile, PORT), false,
       method + ' must be gated');
   }
+});
+
+test('a read from a DNS-rebinding page is refused by its Host', () => {
+  // evil.example resolved to 127.0.0.1: same-origin to the browser, so it could
+  // read GET /api/issues. Its Host header still names evil.example.
+  const rebound = req({ origin: 'http://evil.example:' + PORT, host: 'evil.example:' + PORT });
+  assert.equal(origin.allowsRequest('GET', rebound, PORT), false);
+  assert.equal(origin.allowsRequest('GET', req({ host: HOST }), PORT), true, 'the CLI and the page still read');
+  assert.equal(origin.allowsRequest('GET', req({ host: 'localhost:' + PORT }), PORT), true);
 });
 
 test('the gate is on the method, not on a list of routes', () => {

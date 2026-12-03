@@ -190,7 +190,7 @@ test('load drops a bad field, keeps the rest, and backs the file up', () => {
   assert.ok(errors.some((m) => /good — issueUrl/.test(m)), errors.join('\n'));
 });
 
-test('a corrupt file is moved aside, not lost', () => {
+test('a corrupt file is copied aside, not lost, and left in place', () => {
   const file = tmpFile();
   fs.writeFileSync(file, '{ not json');
   const orig = console.error;
@@ -200,6 +200,42 @@ test('a corrupt file is moved aside, not lost', () => {
   assert.strictEqual(s.list().length, 0);
   const kept = fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith('issues.json.corrupt-'));
   assert.strictEqual(kept.length, 1);
+  // A copy, so a second instance that read the owner's file mid-write does not
+  // move the owner's file away. A store that changes nothing writes nothing.
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ not json');
+  s.flushSync();
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ not json');
+});
+
+test('a failed save stays dirty and flushSync() retries it', () => {
+  const file = tmpFile();
+  const s = new IssueStore(file);
+  assert.strictEqual(s.hasPendingSave(), false);
+  s.create(UPSTREAM);
+  assert.strictEqual(s.hasPendingSave(), true);
+  const realWrite = s._write;
+  s._write = () => { throw new Error('disk full'); };
+  assert.throws(() => s.flushSync(), /disk full/);
+  assert.strictEqual(s.hasPendingSave(), true, 'still dirty after the failed write');
+  s._write = realWrite;
+  s.flushSync();
+  assert.strictEqual(s.hasPendingSave(), false);
+  assert.strictEqual(new IssueStore(file).list().length, 1);
+});
+
+test('update refuses a body that is not a JSON object', () => {
+  const s = freshStore();
+  const id = s.create(UPSTREAM).issue.id;
+  for (const bad of [null, [], 'text']) assert.strictEqual(s.update(id, bad).status, 400, JSON.stringify(bad));
+  assert.strictEqual(s.create(null).status, 400);
+});
+
+test('a kind change that leaves the status behind is refused', () => {
+  const s = freshStore();
+  const id = s.create(Object.assign({ status: 'pr-open' }, UPSTREAM)).issue.id;
+  const r = s.update(id, { kind: 'security' });
+  assert.strictEqual(r.status, 400);
+  assert.match(r.error, /status/);
 });
 
 test('loadIssue keeps history entries and trims bad ones', () => {
@@ -234,12 +270,24 @@ test('effectiveSeverity: the set level wins, else the most severe word before "(
   assert.strictEqual(effectiveSeverity({ severity: 'high (medium if no Contributor accounts)' }), 'high');
   assert.strictEqual(effectiveSeverity({ severity: 'Moderate' }), 'medium');
   assert.strictEqual(effectiveSeverity({ severity: 'CVSS 9.8' }), 'critical');
-  assert.strictEqual(effectiveSeverity({ severity: 'cvss:3.1 score 5.3' }), 'low');
   assert.strictEqual(effectiveSeverity({ severity: 'CVSS 6.4' }), 'medium');
   assert.strictEqual(effectiveSeverity({ severity: 'follow-up later' }), null);
   assert.strictEqual(effectiveSeverity({}), null);
   // "highlight" is not "high".
   assert.strictEqual(effectiveSeverity({ severity: 'highlight bug' }), null);
+});
+
+test('effectiveSeverity reads the CVSS score, not the CVSS version', () => {
+  const lvl = (severity) => effectiveSeverity({ severity });
+  assert.strictEqual(lvl('cvss:3.1 score 5.3'), 'medium');
+  assert.strictEqual(lvl('CVSS 3.1 base 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N 8.7'), 'high');
+  assert.strictEqual(lvl('CVSS 7.5 (CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N)'), 'high');
+  // A version with no score after it gives no level; a lone 3.1 is a score.
+  assert.strictEqual(lvl('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H'), null);
+  assert.strictEqual(lvl('CVSS 3.1'), 'low');
+  assert.strictEqual(lvl('CVSS 11'), null);
 });
 
 test('every kind has found and closed, and status keys are unique', () => {
