@@ -42,6 +42,17 @@ card current — it's how I know what you're doing:
   deliberately is better — the backstop is only a safety net.
 - **Never mark cards "Done"** — that's mine alone. Files you edit outside this
   folder are flagged on the card automatically.
+- **When you find a bug that you will not fix in this session** (in this
+  project, `kind: "bug"`; in a project another team owns, `"upstream"`) **or
+  a security vulnerability** (`"security"`), add it to the dashboard's
+  **Issues** tab instead of only mentioning it in chat. Set `severityLevel`,
+  and for a security item `bounty` when you know it. Write the item to a JSON
+  file, then run
+  `node "<DASHBOARD_PATH>/bin/status.js" issue add --file item.json`. Include
+  how you verified it, the evidence with `file:line`, a draft if you wrote one,
+  and a `starterPrompt` for the session that will build the fix. Change it
+  later with `issue set <id> --status … --note "…"`. Never post or send it:
+  that is mine. The README's "The Issues view" section lists the fields.
 - This is lightweight bookkeeping, not a reason to over-report: a `set` at the
   start and a `needs-input`/`done-for-review` at the end is the norm; add `note`
   bullets only when a task genuinely grows.

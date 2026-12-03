@@ -14,6 +14,17 @@
 //   end                                  -> mark this session ended, if the
 //                                           dashboard setting allows it (#33)
 //
+// Issues tab (issue #48) — bugs, upstream bugs and security reports:
+//   issue add --file item.json           -> add one item, or an array of them
+//   issue add --kind bug|upstream|security --title "…" --repo owner/repo [--status …]
+//   issue set <id> [--status …] [--note "…"] [--file patch.json] [--<field> …]
+//   issue list [--kind …] [--project owner/repo|slug] [--bounty eligible|maybe|ineligible|none]
+//              [--sort updated|severity|bounty] [--json]
+//              columns: id, kind, status, severity, bounty, project, title
+//   issue show <id>                      -> the item as JSON
+//   issue prompt <id>                    -> the item's starter prompt only
+//   issue statuses                       -> the status keys for each kind
+//
 // Utility:
 //   ensure-server        start the dashboard server if it is not running
 //   url                  print the dashboard URL
@@ -386,6 +397,154 @@ async function claudeEnd() {
   process.exit(0);
 }
 
+// ---------- issue (the Issues tab, issue #48) ----------
+//
+// Sessions add what they find here instead of only mentioning it in chat. Rich
+// content (drafts, evidence, a starter prompt) comes in a JSON file, which the
+// session writes with its Write tool: multi-line text survives that intact,
+// where shell quoting would not. One-line fields can also go as flags.
+//
+// There is no delete: removing an item is the user's, from the tab, the same
+// way Done is the user's on the board.
+
+// One-line fields a flag may set. Multi-line fields go through --file.
+const ISSUE_FLAG_FIELDS = ['kind', 'title', 'repo', 'repoUrl', 'product', 'slug', 'foundIn', 'severity',
+  'severityLevel', 'bounty', 'bountyProgram', 'bountyUrl',
+  'class', 'auth', 'cve', 'trackingId', 'fixedIn', 'reportedAt', 'deadline', 'status', 'note',
+  'draftPath', 'localRepo', 'issueUrl', 'prUrl', 'advisoryUrl', 'channelUrl', 'id'];
+
+function readJsonFile(file) {
+  let text;
+  try { text = fs.readFileSync(path.resolve(file), 'utf8'); } catch (err) {
+    return { error: 'cannot read ' + file + ': ' + err.message };
+  }
+  try { return { value: JSON.parse(text.replace(/^﻿/, '')) }; } catch (err) {
+    return { error: file + ' is not valid JSON: ' + err.message };
+  }
+}
+
+function issueFlags(args) {
+  const out = {};
+  for (const key of ISSUE_FLAG_FIELDS) {
+    // Flags in either spelling: --found-in, --foundIn.
+    const kebab = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+    const v = typeof args[key] === 'string' ? args[key] : args[kebab];
+    if (typeof v === 'string') out[key] = v;
+  }
+  return out;
+}
+
+function issueWho(args) {
+  const who = {};
+  if (typeof args.by === 'string') who.by = args.by;
+  const s = args.session || envSessionId();
+  if (s) who.session = s;
+  return who;
+}
+
+function fail(msg) {
+  process.stderr.write('[status] ' + msg + '\n');
+  process.exit(1);
+}
+
+async function issueCommand() {
+  const sub = process.argv[3];
+  const args = parseArgs(process.argv.slice(4));
+  await ensureServer();
+
+  if (sub === 'add') {
+    let items = [issueFlags(args)];
+    if (typeof args.file === 'string') {
+      const r = readJsonFile(args.file);
+      if (r.error) fail(r.error);
+      const list = Array.isArray(r.value) ? r.value : [r.value];
+      // Flags fill in what the file leaves out (a --status for a whole batch).
+      items = list.map((item) => Object.assign({}, issueFlags(args), item));
+    }
+    let failed = 0;
+    for (const item of items) {
+      const r = await request('POST', '/api/issues', Object.assign({}, item, issueWho(args)));
+      if (r.ok && r.json && r.json.issue) {
+        process.stdout.write('[status] added ' + r.json.issue.id + ' (' + r.json.issue.status + ') — ' + r.json.issue.title + '\n');
+      } else {
+        failed++;
+        const title = item && item.title ? ' "' + String(item.title).slice(0, 60) + '"' : '';
+        process.stderr.write('[status] not added' + title + ': ' + ((r.json && r.json.error) || ('HTTP ' + r.status)) + '\n');
+      }
+    }
+    process.exit(failed ? 1 : 0);
+  }
+
+  if (sub === 'set') {
+    const id = args._[0];
+    if (!id) fail('usage: status.js issue set <id> [--status …] [--note "…"] [--file patch.json]');
+    let patch = issueFlags(args);
+    if (typeof args.file === 'string') {
+      const r = readJsonFile(args.file);
+      if (r.error) fail(r.error);
+      if (!r.value || typeof r.value !== 'object' || Array.isArray(r.value)) fail(args.file + ' must hold one JSON object.');
+      patch = Object.assign({}, r.value, patch);
+    }
+    const r = await request('POST', '/api/issues/' + encodeURIComponent(id), Object.assign(patch, issueWho(args)));
+    if (!r.ok) fail('not changed: ' + ((r.json && r.json.error) || ('HTTP ' + r.status)));
+    process.stdout.write('[status] ' + (r.json.unchanged ? 'no change to ' : 'updated ') + id + ' (' + r.json.issue.status + ')\n');
+    process.exit(0);
+  }
+
+  if (sub === 'list' || sub === 'statuses') {
+    const r = await request('GET', '/api/issues');
+    if (!r.ok || !r.json) fail('could not read the issues (HTTP ' + r.status + ').');
+    if (sub === 'statuses') {
+      for (const kind of r.json.kinds) {
+        process.stdout.write(kind + ': ' + r.json.statuses[kind].map((s) => s.key + ' (' + s.label + ')').join(', ') + '\n');
+      }
+      process.exit(0);
+    }
+    let list = r.json.issues;
+    if (typeof args.kind === 'string') list = list.filter((i) => i.kind === args.kind);
+    // --project matches the repo or, for an item with no repo, the slug: the
+    // same grouping as the tab's Project filter.
+    if (typeof args.project === 'string') {
+      const p = args.project.toLowerCase();
+      list = list.filter((i) => String(i.repo || i.slug || '').toLowerCase() === p);
+    }
+    if (typeof args.bounty === 'string') {
+      list = list.filter((i) => (args.bounty === 'none' ? !i.bounty : i.bounty === args.bounty));
+    }
+    const rank = (keys, k) => { const n = keys.indexOf(k); return n < 0 ? keys.length : n; };
+    const sevKeys = (r.json.severities || []).map((s) => s.key);
+    const bountyKeys = ['eligible', 'maybe', undefined, 'ineligible'];
+    if (args.sort === 'severity') {
+      list = list.slice().sort((a, b) => rank(sevKeys, a.severityKey) - rank(sevKeys, b.severityKey));
+    } else if (args.sort === 'bounty') {
+      list = list.slice().sort((a, b) => rank(bountyKeys, a.bounty) - rank(bountyKeys, b.bounty)
+        || rank(sevKeys, a.severityKey) - rank(sevKeys, b.severityKey));
+    } else if (args.sort !== undefined && args.sort !== 'updated') {
+      fail('--sort must be updated, severity or bounty.');
+    }
+    if (args.json) { process.stdout.write(JSON.stringify(list, null, 2) + '\n'); process.exit(0); }
+    for (const i of list) {
+      process.stdout.write([i.id, i.kind, i.status, i.severityKey || '-', i.bounty || '-',
+        i.repo || i.slug || i.product || '-', i.title].join('\t') + '\n');
+    }
+    if (!list.length) process.stdout.write('(no items)\n');
+    process.exit(0);
+  }
+
+  if (sub === 'show' || sub === 'prompt') {
+    const id = args._[0];
+    if (!id) fail('usage: status.js issue ' + sub + ' <id>');
+    const r = await request('GET', '/api/issues/' + encodeURIComponent(id));
+    if (!r.ok || !r.json) fail((r.json && r.json.error) || ('HTTP ' + r.status));
+    if (sub === 'show') { process.stdout.write(JSON.stringify(r.json.issue, null, 2) + '\n'); process.exit(0); }
+    if (!r.json.issue.starterPrompt) fail(id + ' has no starter prompt yet.');
+    process.stdout.write(r.json.issue.starterPrompt + '\n');
+    process.exit(0);
+  }
+
+  fail('usage: status.js issue <add|set|list|show|prompt|statuses> — see the header of bin/status.js');
+}
+
 async function main() {
   const cmd = process.argv[2];
   switch (cmd) {
@@ -400,6 +559,7 @@ async function main() {
     case 'needs-input': return claudeUpdate({ column: 'needs_input', auto: false }, 'Needs Input');
     case 'done-for-review': return claudeUpdate({ column: 'task_completed', auto: false }, 'Ready for Review');
     case 'end': return claudeEnd();
+    case 'issue': return issueCommand();
 
     case 'ensure-server': {
       const ok = await ensureServer();
@@ -420,7 +580,7 @@ async function main() {
     }
     default:
       process.stderr.write('Usage: status.js <hook-user-prompt|hook-stop|hook-post-edit|hook-session-end|' +
-        'set|note|needs-input|done-for-review|end|ensure-server|url|whoami> [--flags]\n');
+        'set|note|needs-input|done-for-review|end|issue|ensure-server|url|whoami> [--flags]\n');
       process.exit(1);
   }
 }
