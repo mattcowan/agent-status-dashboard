@@ -205,6 +205,17 @@ test('a corrupt file is copied aside, not lost, and left in place', () => {
   assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ not json');
   s.flushSync();
   assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ not json');
+  // A second load of the same corrupt bytes adds no second backup.
+  console.error = () => {};
+  try { new IssueStore(file); } finally { console.error = orig; }
+  const again = fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith('issues.json.corrupt-'));
+  assert.deepStrictEqual(again, kept);
+  // Different corrupt bytes get their own backup.
+  fs.writeFileSync(file, '{ still not json');
+  console.error = () => {};
+  try { new IssueStore(file); } finally { console.error = orig; }
+  const third = fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith('issues.json.corrupt-'));
+  assert.strictEqual(third.length, 2);
 });
 
 test('a failed save stays dirty and flushSync() retries it', () => {
@@ -288,6 +299,12 @@ test('effectiveSeverity reads the CVSS score, not the CVSS version', () => {
   assert.strictEqual(lvl('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H'), null);
   assert.strictEqual(lvl('CVSS 3.1'), 'low');
   assert.strictEqual(lvl('CVSS 11'), null);
+  // The known cost: a score of 4.0 followed by a number reads as a version.
+  assert.strictEqual(lvl('CVSS 4.0 (5 affected sites)'), 'medium');
+  // A score after a long CVSS 4.0 vector (past 120 characters) is still found.
+  const longVector = 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:A/CR:H/IR:H/AR:H/MAV:N/MAC:L/MAT:N/MPR:N/MUI:N/MVC:H/MVI:H/MVA:H/S:N/AU:N/R:A';
+  assert.ok(longVector.length > 120 && longVector.length < 195, String(longVector.length));
+  assert.strictEqual(lvl(longVector + ' 9.8'), 'critical');
 });
 
 test('every kind has found and closed, and status keys are unique', () => {

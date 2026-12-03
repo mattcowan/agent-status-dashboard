@@ -1404,6 +1404,13 @@ async function refreshIssues() {
     return;
   }
   state.issues = Array.isArray(r.json.issues) ? r.json.issues : [];
+  // Drop unsaved status choices for items that are gone (deleted in another
+  // tab or by the CLI) or that now match the server status.
+  const byId = new Map(state.issues.map((x) => [x.id, x]));
+  for (const [id, v] of issueStatusDrafts) {
+    const it = byId.get(id);
+    if (!it || it.status === v) issueStatusDrafts.delete(id);
+  }
   state.issueMeta = {
     statuses: r.json.statuses || {}, done: r.json.done || [],
     severities: Array.isArray(r.json.severities) ? r.json.severities : [],
@@ -1670,9 +1677,11 @@ function issueStatusForm(i) {
     if (s.key === picked) o.selected = true;
     sel.appendChild(o);
   });
-  sel.addEventListener('change', () => {
-    if (sel.value === i.status) issueStatusDrafts.delete(i.id); else issueStatusDrafts.set(i.id, sel.value);
-  });
+  // Always record the choice, even one equal to i.status: while a save is
+  // pending, i.status is the old status, and a choice back to it must survive
+  // the rebuild that follows the save. refreshIssues() drops drafts that equal
+  // the server status.
+  sel.addEventListener('change', () => { issueStatusDrafts.set(i.id, sel.value); });
   // A Save button rather than saving on change: on Windows, arrowing through a
   // closed <select> fires change on every step, which would write a status
   // (and a history line) for each option passed on the way.
@@ -1688,7 +1697,9 @@ function issueStatusForm(i) {
       return;
     }
     if (!r.ok) { issueSay((r.json && r.json.error) || 'The status could not be saved.'); return; }
-    issueStatusDrafts.delete(i.id);
+    // Clear the draft only if it is still the value saved: a choice made
+    // while the request was pending stays for the rebuild to show.
+    if (issueStatusDrafts.get(i.id) === value) issueStatusDrafts.delete(i.id);
     issueSay('Status saved: ' + issueStatusLabel(i.kind, value) + '.');
     await refreshIssues();
     refresh();
