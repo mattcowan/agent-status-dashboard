@@ -1345,6 +1345,11 @@ let issueEditSession = 0;
 // rebuild draws the select from this, so a refresh while focus is on Save
 // status does not reset the choice.
 const issueStatusDrafts = new Map();
+// Status saves in flight, per item id (a count, so a second click on Save
+// status does not end the first one's guard). refreshIssues() keeps these
+// items' drafts even when a draft equals the server status: the server still
+// has the old status, and the save that lands next would replace the choice.
+const issueStatusSaving = new Map();
 
 function issueStatusLabel(kind, key) {
   const list = (state.issueMeta.statuses && state.issueMeta.statuses[kind]) || [];
@@ -1405,11 +1410,12 @@ async function refreshIssues() {
   }
   state.issues = Array.isArray(r.json.issues) ? r.json.issues : [];
   // Drop unsaved status choices for items that are gone (deleted in another
-  // tab or by the CLI) or that now match the server status.
+  // tab or by the CLI) or that now match the server status. A draft equal to
+  // the server status stays while a save for that item is in flight.
   const byId = new Map(state.issues.map((x) => [x.id, x]));
   for (const [id, v] of issueStatusDrafts) {
     const it = byId.get(id);
-    if (!it || it.status === v) issueStatusDrafts.delete(id);
+    if (!it || (it.status === v && !issueStatusSaving.has(id))) issueStatusDrafts.delete(id);
   }
   state.issueMeta = {
     statuses: r.json.statuses || {}, done: r.json.done || [],
@@ -1689,12 +1695,16 @@ function issueStatusForm(i) {
     if (sel.value === i.status) { issueSay('The status is already ' + issueStatusLabel(i.kind, i.status) + '.'); return; }
     const value = sel.value;
     let r;
+    issueStatusSaving.set(i.id, (issueStatusSaving.get(i.id) || 0) + 1);
     try {
       r = await api('POST', '/api/issues/' + encodeURIComponent(i.id), { status: value, by: 'dashboard' });
     } catch (_) {
       // No answer from the server: the status may or may not have changed.
       issueSay('The dashboard server did not answer. The status may not be saved. Refresh the page to see the current status.');
       return;
+    } finally {
+      const left = (issueStatusSaving.get(i.id) || 1) - 1;
+      if (left > 0) issueStatusSaving.set(i.id, left); else issueStatusSaving.delete(i.id);
     }
     if (!r.ok) { issueSay((r.json && r.json.error) || 'The status could not be saved.'); return; }
     // Clear the draft only if it is still the value saved: a choice made

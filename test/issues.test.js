@@ -305,6 +305,12 @@ test('effectiveSeverity reads the CVSS score, not the CVSS version', () => {
   const longVector = 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:A/CR:H/IR:H/AR:H/MAV:N/MAC:L/MAT:N/MPR:N/MUI:N/MVC:H/MVI:H/MVA:H/S:N/AU:N/R:A';
   assert.ok(longVector.length > 120 && longVector.length < 195, String(longVector.length));
   assert.strictEqual(lvl(longVector + ' 9.8'), 'critical');
+  // Only a number that directly follows "cvss" (or its version and vector) counts.
+  assert.strictEqual(lvl('CVSS not computed, 3 sites affected'), null);
+  assert.strictEqual(lvl('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H, affects 3 sites'), null);
+  assert.strictEqual(lvl('CVSS base score: 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS v3.1 base score 7.5'), 'high');
+  assert.strictEqual(lvl('CVSS 9.8.'), 'critical');
 });
 
 test('every kind has found and closed, and status keys are unique', () => {
