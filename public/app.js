@@ -1692,7 +1692,10 @@ function issueStatusForm(i) {
   // closed <select> fires change on every step, which would write a status
   // (and a history line) for each option passed on the way.
   const save = el('button', { type: 'button', class: 'small', 'data-focus-key': 'stsave:' + i.id, onclick: async () => {
-    if (sel.value === i.status) { issueSay('The status is already ' + issueStatusLabel(i.kind, i.status) + '.'); return; }
+    // No "already" check against i.status here: after a save, i.status is
+    // stale until the refresh lands, so a choice back to it would be skipped
+    // while the server holds the other status. The server answers
+    // { unchanged: true } and writes no history line for a same-status save.
     const value = sel.value;
     let r;
     issueStatusSaving.set(i.id, (issueStatusSaving.get(i.id) || 0) + 1);
@@ -1710,7 +1713,9 @@ function issueStatusForm(i) {
     // Clear the draft only if it is still the value saved: a choice made
     // while the request was pending stays for the rebuild to show.
     if (issueStatusDrafts.get(i.id) === value) issueStatusDrafts.delete(i.id);
-    issueSay('Status saved: ' + issueStatusLabel(i.kind, value) + '.');
+    issueSay(r.json && r.json.unchanged
+      ? 'The status is already ' + issueStatusLabel(i.kind, value) + '.'
+      : 'Status saved: ' + issueStatusLabel(i.kind, value) + '.');
     await refreshIssues();
     refresh();
   } }, ['Save status']);

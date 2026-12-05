@@ -218,6 +218,28 @@ test('a corrupt file is copied aside, not lost, and left in place', () => {
   assert.strictEqual(third.length, 2);
 });
 
+test('two different corrupt backups in the same millisecond do not overwrite each other', () => {
+  const file = tmpFile();
+  const realNow = Date.now;
+  const orig = console.error;
+  Date.now = () => 1700000000000;
+  console.error = () => {};
+  try {
+    fs.writeFileSync(file, '{ first bad');
+    new IssueStore(file);
+    fs.writeFileSync(file, '{ second bad');
+    new IssueStore(file);
+  } finally {
+    Date.now = realNow;
+    console.error = orig;
+  }
+  const dir = path.dirname(file);
+  const names = fs.readdirSync(dir).filter((f) => f.startsWith('issues.json.corrupt-')).sort();
+  assert.deepStrictEqual(names, ['issues.json.corrupt-1700000000000', 'issues.json.corrupt-1700000000000-1']);
+  assert.strictEqual(fs.readFileSync(path.join(dir, names[0]), 'utf8'), '{ first bad');
+  assert.strictEqual(fs.readFileSync(path.join(dir, names[1]), 'utf8'), '{ second bad');
+});
+
 test('a failed save stays dirty and flushSync() retries it', () => {
   const file = tmpFile();
   const s = new IssueStore(file);
@@ -311,6 +333,11 @@ test('effectiveSeverity reads the CVSS score, not the CVSS version', () => {
   assert.strictEqual(lvl('CVSS base score: 9.8'), 'critical');
   assert.strictEqual(lvl('CVSS v3.1 base score 7.5'), 'high');
   assert.strictEqual(lvl('CVSS 9.8.'), 'critical');
+  // A bare major version before the score is skipped too; alone it is a score.
+  assert.strictEqual(lvl('CVSS v3: 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS v4: 9.3'), 'critical');
+  assert.strictEqual(lvl('CVSS 3 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS 3'), 'low');
 });
 
 test('every kind has found and closed, and status keys are unique', () => {
