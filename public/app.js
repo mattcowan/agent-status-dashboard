@@ -1350,6 +1350,16 @@ const issueStatusDrafts = new Map();
 // items' drafts even when a draft equals the server status: the server still
 // has the old status, and the save that lands next would replace the choice.
 const issueStatusSaving = new Map();
+// Each GET of the issues gets a number. issuesAppliedSeq is the newest one
+// drawn, so a response that arrives after a newer one is dropped (only a
+// newer response, not a newer request: with a slow server every request
+// overlaps the next poll, and the list would never update).
+// issueStatusSaveEnds holds, per item id, the newest request number at the
+// moment a status save for it ended. A response to a request made before
+// then may predate the save, so it must not drop that item's draft.
+let issuesRequestSeq = 0;
+let issuesAppliedSeq = 0;
+const issueStatusSaveEnds = new Map();
 
 function issueStatusLabel(kind, key) {
   const list = (state.issueMeta.statuses && state.issueMeta.statuses[kind]) || [];
@@ -1402,20 +1412,25 @@ function issueSay(text) {
 }
 
 async function refreshIssues() {
+  const seq = ++issuesRequestSeq;
   let r;
   try { r = await api('GET', '/api/issues'); } catch (_) { r = { ok: false }; }
   if (!r.ok || !r.json) {
     if (!state.issuesLoaded) setIssuesSub('The issues could not be loaded. The page tries again on the next refresh.');
     return;
   }
+  if (seq <= issuesAppliedSeq) return;
+  issuesAppliedSeq = seq;
   state.issues = Array.isArray(r.json.issues) ? r.json.issues : [];
   // Drop unsaved status choices for items that are gone (deleted in another
   // tab or by the CLI) or that now match the server status. A draft equal to
-  // the server status stays while a save for that item is in flight.
+  // the server status stays while a save for that item is in flight, and when
+  // this response was requested before the item's last save ended.
   const byId = new Map(state.issues.map((x) => [x.id, x]));
   for (const [id, v] of issueStatusDrafts) {
     const it = byId.get(id);
-    if (!it || (it.status === v && !issueStatusSaving.has(id))) issueStatusDrafts.delete(id);
+    const stale = seq <= (issueStatusSaveEnds.get(id) || 0);
+    if (!it || (it.status === v && !issueStatusSaving.has(id) && !stale)) issueStatusDrafts.delete(id);
   }
   state.issueMeta = {
     statuses: r.json.statuses || {}, done: r.json.done || [],
@@ -1708,6 +1723,7 @@ function issueStatusForm(i) {
     } finally {
       const left = (issueStatusSaving.get(i.id) || 1) - 1;
       if (left > 0) issueStatusSaving.set(i.id, left); else issueStatusSaving.delete(i.id);
+      issueStatusSaveEnds.set(i.id, issuesRequestSeq);
     }
     if (!r.ok) { issueSay((r.json && r.json.error) || 'The status could not be saved.'); return; }
     // Clear the draft only if it is still the value saved: a choice made
@@ -2001,11 +2017,15 @@ function isAbsolutePath(p) {
   return /^(?:[A-Za-z]:[\\/]|\/)/.test(String(p || ''));
 }
 
-// The path to put in the link. Sessions sometimes add a pointer after the
-// path ("…\drafts.md (section C)"); the link drops that trailing note, the
-// text on screen keeps it.
+// The path to put in the link. Sessions sometimes add a pointer after a file
+// name ("…\drafts.md (section C)"); the link drops that trailing note, the
+// text on screen keeps it. Only a note right after a file extension is
+// dropped: "project (copy)" and "report (final)" are real names and stay
+// whole. Known cost: a folder named like "proj.v2 (copy)" loses " (copy)".
 function linkablePath(p) {
-  return String(p || '').trim().replace(/\s+\([^()]*\)$/, '');
+  const s = String(p || '').trim();
+  const m = s.match(/^(.*\.[A-Za-z0-9]{1,8})\s+\([^()]*\)$/);
+  return m ? m[1] : s;
 }
 
 // Only one menu at a time, on document.body so the 3s board re-render (which
