@@ -21,9 +21,29 @@ const skipPrompts = require('./lib/skip-prompts');
 const origin = require('./lib/origin');
 const pendingEnds = require('./lib/pending-ends');
 const hibearnate = require('./lib/hibearnate');
+const issues = require('./lib/issues');
 
 const VERSION = require('./package.json').version;
 const store = new Store();
+// The Issues tab's own store (issue #48), in data/issues.json. Separate from
+// the board on purpose; see the header of lib/issues.js.
+const issueStore = new issues.IssueStore();
+
+// Who a write came from, for an item's history. The CLI sends the session id
+// (and an optional --by label); the tab sends by: 'dashboard'. A session id is
+// turned into its card's project label here, so the history reads
+// "gutenberg" rather than a uuid, and the id is kept to find the card.
+function issueWho(raw) {
+  // The body is not checked yet: JSON null or an array reaches here, and the
+  // store answers it with a 400.
+  const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const who = { by: typeof body.by === 'string' ? body.by : '', session: typeof body.session === 'string' ? body.session : '' };
+  if (!who.by && who.session) {
+    const card = store.getCardAnywhere(who.session);
+    who.by = card ? (card.projectLabel || 'session') + ' · ' + who.session.slice(0, 6) : 'session ' + who.session.slice(0, 6);
+  }
+  return who;
+}
 
 const PUBLIC_DIR = path.resolve(config.ROOT, 'public');
 
@@ -119,8 +139,8 @@ function serveStatic(req, res, pathname) {
 async function handleApi(req, res, pathname, query) {
   const method = req.method;
 
-  // Reads are open; every write has to come from a trusted origin on a loopback
-  // host. The rule and its reasoning live in lib/origin.js, where they can be
+  // A read needs a loopback Host; every write has to come from a trusted origin
+  // on a loopback host. The rule and its reasoning live in lib/origin.js, where they can be
   // tested without standing a server up.
   if (!origin.allowsRequest(method, req)) {
     return sendJson(res, 403, { error: 'forbidden' });
@@ -135,8 +155,9 @@ async function handleApi(req, res, pathname, query) {
       cards: store.withProjectMeta(store.listCards(query.project || null)),
       columns: store.listColumns(),
       // Whole-store totals for the view tabs, so the Archive and Projects tabs
-      // can show a count without the board fetching either view.
-      counts: store.counts(),
+      // can show a count without the board fetching either view. The Issues
+      // tab counts open items only (issue #48).
+      counts: Object.assign({}, store.counts(), { issues: issueStore.openCount() }),
       // The columns that keep the laptop awake, for the header mark (issue
       // #42). Empty unless the lease can really reach Hibearnate, so the mark
       // never claims an effect that is not there. Filtered against the board,
@@ -166,6 +187,47 @@ async function handleApi(req, res, pathname, query) {
   }
   if (method === 'GET' && pathname === '/api/archive') {
     return sendJson(res, 200, { cards: store.withProjectMeta(store.listArchive()) });
+  }
+
+  // The Issues tab (issue #48). Every write here is behind the write gate at
+  // the top of handleApi, like everything else. The status table travels with
+  // the list so the tab never carries its own copy.
+  if (method === 'GET' && pathname === '/api/issues') {
+    return sendJson(res, 200, {
+      // severityKey is computed, never stored: the tab sorts on it, and the
+      // rule that reads a level out of the severity text lives in one place.
+      issues: issueStore.list().map((i) => Object.assign({}, i, { severityKey: issues.effectiveSeverity(i) })),
+      kinds: issues.KINDS,
+      statuses: issues.STATUSES,
+      done: Array.from(issues.DONE_STATUSES),
+      severities: issues.SEVERITY_LEVELS,
+      bounty: issues.BOUNTY_LEVELS,
+    });
+  }
+  if (method === 'POST' && pathname === '/api/issues') {
+    const body = await readBody(req);
+    const r = issueStore.create(body, issueWho(body));
+    if (r.error) return sendJson(res, r.status || 400, { error: r.error });
+    return sendJson(res, 200, { issue: r.issue });
+  }
+  const im = pathname.match(/^\/api\/issues\/([^/]+)$/);
+  if (im) {
+    const id = safeDecode(im[1]);
+    if (id === null) return sendJson(res, 400, { error: 'bad url encoding' });
+    if (method === 'GET') {
+      const issue = issueStore.get(id);
+      return issue ? sendJson(res, 200, { issue }) : sendJson(res, 404, { error: 'No item with id "' + id + '".' });
+    }
+    if (method === 'POST') {
+      const body = await readBody(req);
+      const r = issueStore.update(id, body, issueWho(body));
+      if (r.error) return sendJson(res, r.status || 400, { error: r.error });
+      return sendJson(res, 200, { issue: r.issue, unchanged: !!r.unchanged });
+    }
+    if (method === 'DELETE') {
+      const ok = issueStore.remove(id);
+      return sendJson(res, ok ? 200 : 404, { ok });
+    }
   }
 
   // Session upsert (first-prompt hook / CLI)
@@ -513,6 +575,10 @@ function sseBroadcast(payload) {
 }
 
 store.on('change', () => sseBroadcast('event: changed\ndata: {}\n\n'));
+// The same event for the Issues tab: refresh() refetches the board (for the
+// tab count) and, on that tab, the list. One event type keeps the leader
+// election in public/app.js untouched.
+issueStore.on('change', () => sseBroadcast('event: changed\ndata: {}\n\n'));
 setInterval(() => sseBroadcast(':hb\n\n'), 25000).unref();
 
 const server = http.createServer((req, res) => {
@@ -687,6 +753,7 @@ function applyUsagePollTimer() {
 
 function shutdown() {
   try { store.flushSync(); } catch (_) { /* ignore */ }
+  try { issueStore.flushSync(); } catch (_) { /* ignore */ }
   for (const res of sseClients) { try { res.end(); } catch (_) { /* ignore */ } }
   try { server.close(); } catch (_) { /* ignore */ }
   process.exit(0);
@@ -700,6 +767,9 @@ process.on('SIGTERM', shutdown);
 // unconditional flush would clobber the owner's newer file.
 process.on('exit', () => {
   try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
+  // flushSync() writes only when a save is pending, so an EADDRINUSE loser
+  // never overwrites the owner's issues file either.
+  try { issueStore.flushSync(); } catch (_) { /* ignore */ }
   // shutdown() and the uncaught handler both end in process.exit(), so this
   // one release covers them. An EADDRINUSE instance has no lease to release,
   // and a lease that was never written is left alone. A kill that skips
@@ -710,5 +780,6 @@ process.on('uncaughtException', (err) => {
   // eslint-disable-next-line no-console
   console.error('[server] uncaught: ' + ((err && err.stack) || err));
   try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
+  try { issueStore.flushSync(); } catch (_) { /* ignore */ }
   process.exit(1);
 });

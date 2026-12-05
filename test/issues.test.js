@@ -1,0 +1,349 @@
+'use strict';
+
+// Tests for the Issues tab's store and validation (issue #48). Every store
+// here writes to a temp file, never to data/issues.json, so the user's real
+// tracker is untouched — the same property the board tests keep.
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { IssueStore, cleanPatch, loadIssue, effectiveSeverity, STATUSES } = require('../lib/issues');
+
+function tmpFile() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issues-test-'));
+  return path.join(dir, 'issues.json');
+}
+
+function freshStore() {
+  const s = new IssueStore(tmpFile());
+  s._scheduleSave = () => {};
+  return s;
+}
+
+const UPSTREAM = { kind: 'upstream', title: 'Enter selects a hidden option', repo: 'WordPress/gutenberg' };
+
+test('create needs a kind and a title', () => {
+  const s = freshStore();
+  assert.match(s.create({ title: 'x' }).error, /kind is required/);
+  assert.match(s.create({ kind: 'upstream' }).error, /title is required/);
+  assert.match(s.create({ kind: 'feature', title: 'x' }).error, /kind must be one of/);
+});
+
+test('a bug in our own project takes the GitHub statuses', () => {
+  const s = freshStore();
+  const r = s.create({ kind: 'bug', title: 'Low bug', repo: 'GatherPress/gatherpress', status: 'drafted' });
+  assert.ifError(r.error);
+  assert.strictEqual(r.issue.kind, 'bug');
+  assert.match(s.create({ kind: 'bug', title: 'y', status: 'reported' }).error, /status for a bug item/);
+});
+
+test('create defaults the status to found and records who added it', () => {
+  const s = freshStore();
+  const r = s.create(UPSTREAM, { by: 'gutenberg', session: 'abc-123' });
+  assert.ifError(r.error);
+  assert.strictEqual(r.issue.status, 'found');
+  assert.strictEqual(r.issue.id, 'enter-selects-a-hidden-option');
+  assert.deepStrictEqual(r.issue.source, { by: 'gutenberg', session: 'abc-123' });
+  assert.strictEqual(r.issue.history.length, 1);
+  assert.match(r.issue.history[0].text, /^Added as Found/);
+});
+
+test('a chosen id is kept, a duplicate id is refused with 409, a bad id with 400', () => {
+  const s = freshStore();
+  assert.strictEqual(s.create(Object.assign({ id: 'gb-combobox' }, UPSTREAM)).issue.id, 'gb-combobox');
+  const dup = s.create(Object.assign({ id: 'gb-combobox' }, UPSTREAM));
+  assert.strictEqual(dup.status, 409);
+  for (const id of ['__proto__', 'A', 'has space', 'x', '-lead']) {
+    assert.strictEqual(s.create(Object.assign({ id: id }, UPSTREAM)).status, 400, id);
+  }
+});
+
+test('generated ids do not collide', () => {
+  const s = freshStore();
+  const a = s.create(UPSTREAM).issue.id;
+  const b = s.create(UPSTREAM).issue.id;
+  assert.notStrictEqual(a, b);
+  assert.strictEqual(b, a + '-2');
+});
+
+test('status must belong to the kind', () => {
+  const s = freshStore();
+  assert.match(s.create(Object.assign({ status: 'reported' }, UPSTREAM)).error, /status for a upstream item/);
+  const sec = s.create({ kind: 'security', title: 'XSS', status: 'reported' });
+  assert.ifError(sec.error);
+  // A kind change that strands the status is refused, not silently reset.
+  assert.match(s.update(sec.issue.id, { kind: 'upstream' }).error, /does not exist for a upstream item/);
+  assert.ifError(s.update(sec.issue.id, { kind: 'upstream', status: 'filed' }).error);
+});
+
+test('repo accepts owner/repo and github.com URLs, and refuses anything that could break a link', () => {
+  assert.strictEqual(cleanPatch(null, Object.assign({}, UPSTREAM, { repo: 'https://github.com/WordPress/gutenberg.git' }), { create: true }).issue.repo, 'WordPress/gutenberg');
+  for (const bad of ['gutenberg', 'a/b/c', '../x', 'o/r?x=1', 'o/r#x', 'javascript:alert(1)']) {
+    assert.match(cleanPatch(null, Object.assign({}, UPSTREAM, { repo: bad }), { create: true }).error || '', /repo must be/, bad);
+  }
+});
+
+test('links must be http(s) without credentials', () => {
+  const base = Object.assign({}, UPSTREAM);
+  assert.match(cleanPatch(null, Object.assign({ issueUrl: 'javascript:alert(1)' }, base), { create: true }).error, /issueUrl must start with http/);
+  assert.match(cleanPatch(null, Object.assign({ prUrl: 'https://u:p@github.com/x' }, base), { create: true }).error, /prUrl/);
+  assert.ifError(cleanPatch(null, Object.assign({ channelUrl: 'https://www.wordfence.com/threat-intel/' }, base), { create: true }).error);
+});
+
+test('snake_case keys from agents are accepted', () => {
+  const r = cleanPatch(null, Object.assign({ found_in: 'a plugin', draft_path: 'C:\\x\\d.md', local_mitigation: 'mu-plugin' }, UPSTREAM), { create: true });
+  assert.ifError(r.error);
+  assert.strictEqual(r.issue.foundIn, 'a plugin');
+  assert.strictEqual(r.issue.draftPath, 'C:\\x\\d.md');
+  assert.strictEqual(r.issue.localMitigation, 'mu-plugin');
+});
+
+test('multi-line fields keep line breaks; one-line fields fold them', () => {
+  const r = cleanPatch(null, Object.assign({ steps: '1. a\r\n2. b  ', product: 'x\n y' }, UPSTREAM), { create: true });
+  assert.strictEqual(r.issue.steps, '1. a\n2. b');
+  assert.strictEqual(r.issue.product, 'x y');
+});
+
+test('drafts: unknown keys dropped, empty draft removed, branch checked', () => {
+  const r = cleanPatch(null, Object.assign({
+    issueDraft: { title: 'T', body: 'B', junk: 'x' },
+    prDraft: { branch: 'fix/combobox-enter-no-match', base: 'trunk' },
+  }, UPSTREAM), { create: true });
+  assert.deepStrictEqual(r.issue.issueDraft, { title: 'T', body: 'B' });
+  assert.deepStrictEqual(r.issue.prDraft, { base: 'trunk', branch: 'fix/combobox-enter-no-match' });
+  assert.strictEqual(cleanPatch(r.issue, { issueDraft: {} }).issue.issueDraft, undefined);
+  assert.match(cleanPatch(r.issue, { prDraft: { branch: 'a..b' } }).error, /branch/);
+  assert.match(cleanPatch(r.issue, { prDraft: 'x' }).error, /must be an object/);
+});
+
+test('non-text values are refused instead of stringified', () => {
+  assert.match(cleanPatch(null, Object.assign({ summary: { a: 1 } }, UPSTREAM), { create: true }).error, /summary must be text/);
+});
+
+test('update: patch semantics, history names the status change and the fields', () => {
+  const s = freshStore();
+  const id = s.create(Object.assign({ summary: 'keep me' }, UPSTREAM)).issue.id;
+  const r = s.update(id, { status: 'fix-ready', prUrl: 'https://github.com/WordPress/gutenberg/pull/1', note: 'branch pushed' }, { by: 'dashboard' });
+  assert.ifError(r.error);
+  assert.strictEqual(r.issue.summary, 'keep me');
+  const last = r.issue.history[r.issue.history.length - 1];
+  assert.strictEqual(last.by, 'dashboard');
+  assert.match(last.text, /Found → Fix ready, not submitted; changed prUrl; branch pushed/);
+  // Clearing a field with null or ''.
+  assert.strictEqual(s.update(id, { summary: '' }).issue.summary, undefined);
+});
+
+test('an update that changes nothing writes no history', () => {
+  const s = freshStore();
+  const id = s.create(UPSTREAM).issue.id;
+  const r = s.update(id, { title: UPSTREAM.title });
+  assert.strictEqual(r.unchanged, true);
+  assert.strictEqual(s.get(id).history.length, 1);
+});
+
+test('update and remove of a missing id', () => {
+  const s = freshStore();
+  assert.strictEqual(s.update('nope', { status: 'found' }).status, 404);
+  assert.strictEqual(s.remove('nope'), false);
+  assert.strictEqual(s.get('__proto__'), null);
+});
+
+test('openCount leaves out merged, closed and disclosed but not fixed', () => {
+  const s = freshStore();
+  s.create(UPSTREAM);
+  s.create(Object.assign({ status: 'merged' }, UPSTREAM));
+  s.create({ kind: 'security', title: 'a', status: 'fixed' });
+  s.create({ kind: 'security', title: 'b', status: 'disclosed' });
+  assert.strictEqual(s.openCount(), 2);
+});
+
+test('save and reload round-trip through the file', () => {
+  const file = tmpFile();
+  const a = new IssueStore(file);
+  const id = a.create(Object.assign({ status: 'verified', issueDraft: { title: 'T' } }, UPSTREAM), { by: 'x' }).issue.id;
+  a.flushSync();
+  const b = new IssueStore(file);
+  b._scheduleSave = () => {};
+  assert.deepStrictEqual(b.get(id), a.get(id));
+});
+
+test('load drops a bad field, keeps the rest, and backs the file up', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify({ version: 1, items: {
+    good: Object.assign({ issueUrl: 'javascript:alert(1)', summary: 'ok', status: 'filed' }, UPSTREAM),
+    'BAD ID': UPSTREAM,
+    notitle: { kind: 'upstream' },
+  } }));
+  const errors = [];
+  const orig = console.error;
+  console.error = (m) => errors.push(m);
+  let s;
+  try { s = new IssueStore(file); } finally { console.error = orig; }
+  assert.deepStrictEqual(Object.keys(s.items), ['good']);
+  assert.strictEqual(s.get('good').issueUrl, undefined);
+  assert.strictEqual(s.get('good').summary, 'ok');
+  assert.strictEqual(s.get('good').status, 'filed');
+  assert.ok(fs.existsSync(file + '.bak-invalid'));
+  assert.ok(errors.some((m) => /good — issueUrl/.test(m)), errors.join('\n'));
+});
+
+test('a corrupt file is copied aside, not lost, and left in place', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, '{ not json');
+  const orig = console.error;
+  console.error = () => {};
+  let s;
+  try { s = new IssueStore(file); } finally { console.error = orig; }
+  assert.strictEqual(s.list().length, 0);
+  const kept = fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith('issues.json.corrupt-'));
+  assert.strictEqual(kept.length, 1);
+  // A copy, so a second instance that read the owner's file mid-write does not
+  // move the owner's file away. A store that changes nothing writes nothing.
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ not json');
+  s.flushSync();
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ not json');
+  // A second load of the same corrupt bytes adds no second backup.
+  console.error = () => {};
+  try { new IssueStore(file); } finally { console.error = orig; }
+  const again = fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith('issues.json.corrupt-'));
+  assert.deepStrictEqual(again, kept);
+  // Different corrupt bytes get their own backup.
+  fs.writeFileSync(file, '{ still not json');
+  console.error = () => {};
+  try { new IssueStore(file); } finally { console.error = orig; }
+  const third = fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith('issues.json.corrupt-'));
+  assert.strictEqual(third.length, 2);
+});
+
+test('two different corrupt backups in the same millisecond do not overwrite each other', () => {
+  const file = tmpFile();
+  const realNow = Date.now;
+  const orig = console.error;
+  Date.now = () => 1700000000000;
+  console.error = () => {};
+  try {
+    fs.writeFileSync(file, '{ first bad');
+    new IssueStore(file);
+    fs.writeFileSync(file, '{ second bad');
+    new IssueStore(file);
+  } finally {
+    Date.now = realNow;
+    console.error = orig;
+  }
+  const dir = path.dirname(file);
+  const names = fs.readdirSync(dir).filter((f) => f.startsWith('issues.json.corrupt-')).sort();
+  assert.deepStrictEqual(names, ['issues.json.corrupt-1700000000000', 'issues.json.corrupt-1700000000000-1']);
+  assert.strictEqual(fs.readFileSync(path.join(dir, names[0]), 'utf8'), '{ first bad');
+  assert.strictEqual(fs.readFileSync(path.join(dir, names[1]), 'utf8'), '{ second bad');
+});
+
+test('a failed save stays dirty and flushSync() retries it', () => {
+  const file = tmpFile();
+  const s = new IssueStore(file);
+  assert.strictEqual(s.hasPendingSave(), false);
+  s.create(UPSTREAM);
+  assert.strictEqual(s.hasPendingSave(), true);
+  const realWrite = s._write;
+  s._write = () => { throw new Error('disk full'); };
+  assert.throws(() => s.flushSync(), /disk full/);
+  assert.strictEqual(s.hasPendingSave(), true, 'still dirty after the failed write');
+  s._write = realWrite;
+  s.flushSync();
+  assert.strictEqual(s.hasPendingSave(), false);
+  assert.strictEqual(new IssueStore(file).list().length, 1);
+});
+
+test('update refuses a body that is not a JSON object', () => {
+  const s = freshStore();
+  const id = s.create(UPSTREAM).issue.id;
+  for (const bad of [null, [], 'text']) assert.strictEqual(s.update(id, bad).status, 400, JSON.stringify(bad));
+  assert.strictEqual(s.create(null).status, 400);
+});
+
+test('a kind change that leaves the status behind is refused', () => {
+  const s = freshStore();
+  const id = s.create(Object.assign({ status: 'pr-open' }, UPSTREAM)).issue.id;
+  const r = s.update(id, { kind: 'security' });
+  assert.strictEqual(r.status, 400);
+  assert.match(r.error, /status/);
+});
+
+test('loadIssue keeps history entries and trims bad ones', () => {
+  const r = loadIssue('x1', Object.assign({ history: [{ at: '2026-12-02T00:00:00Z', text: 'a', by: 'me' }, 'junk', { text: 'no at' }] }, UPSTREAM));
+  assert.deepStrictEqual(r.issue.history, [{ at: '2026-12-02T00:00:00Z', by: 'me', text: 'a' }]);
+});
+
+test('severityLevel and bounty take their keys, any case, or an alias', () => {
+  const ok = (patch) => cleanPatch(null, Object.assign({}, UPSTREAM, patch), { create: true });
+  assert.strictEqual(ok({ severityLevel: 'HIGH' }).issue.severityLevel, 'high');
+  assert.strictEqual(ok({ severity_level: 'moderate' }).issue.severityLevel, 'medium');
+  assert.strictEqual(ok({ bounty: 'yes' }).issue.bounty, 'eligible');
+  assert.strictEqual(ok({ bounty: 'unknown' }).issue.bounty, 'maybe');
+  assert.match(ok({ severityLevel: 'severe' }).error, /severityLevel must be one of: critical, high/);
+  assert.match(ok({ bounty: 'paid' }).error, /bounty must be one of/);
+  // Cleared like any other field.
+  const r = ok({ bounty: 'no' });
+  assert.strictEqual(cleanPatch(r.issue, { bounty: '' }).issue.bounty, undefined);
+});
+
+test('slug takes plugin slugs and package names, nothing that could break a filter', () => {
+  const ok = (slug) => cleanPatch(null, Object.assign({}, UPSTREAM, { slug }), { create: true });
+  assert.strictEqual(ok('SearchWP').issue.slug, 'searchwp');
+  assert.strictEqual(ok('@wordpress/components').issue.slug, '@wordpress/components');
+  for (const bad of ['two words', '../x', 'a/b/c', '<b>']) assert.match(ok(bad).error, /slug must be/, bad);
+});
+
+test('effectiveSeverity: the set level wins, else the most severe word before "(", else CVSS', () => {
+  assert.strictEqual(effectiveSeverity({ severityLevel: 'low', severity: 'critical' }), 'low');
+  assert.strictEqual(effectiveSeverity({ severity: 'high' }), 'high');
+  assert.strictEqual(effectiveSeverity({ severity: 'low-medium' }), 'medium');
+  assert.strictEqual(effectiveSeverity({ severity: 'high (medium if no Contributor accounts)' }), 'high');
+  assert.strictEqual(effectiveSeverity({ severity: 'Moderate' }), 'medium');
+  assert.strictEqual(effectiveSeverity({ severity: 'CVSS 9.8' }), 'critical');
+  assert.strictEqual(effectiveSeverity({ severity: 'CVSS 6.4' }), 'medium');
+  assert.strictEqual(effectiveSeverity({ severity: 'follow-up later' }), null);
+  assert.strictEqual(effectiveSeverity({}), null);
+  // "highlight" is not "high".
+  assert.strictEqual(effectiveSeverity({ severity: 'highlight bug' }), null);
+});
+
+test('effectiveSeverity reads the CVSS score, not the CVSS version', () => {
+  const lvl = (severity) => effectiveSeverity({ severity });
+  assert.strictEqual(lvl('cvss:3.1 score 5.3'), 'medium');
+  assert.strictEqual(lvl('CVSS 3.1 base 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N 8.7'), 'high');
+  assert.strictEqual(lvl('CVSS 7.5 (CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N)'), 'high');
+  // A version with no score after it gives no level; a lone 3.1 is a score.
+  assert.strictEqual(lvl('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H'), null);
+  assert.strictEqual(lvl('CVSS 3.1'), 'low');
+  assert.strictEqual(lvl('CVSS 11'), null);
+  // The known cost: a score of 4.0 followed by a number reads as a version.
+  assert.strictEqual(lvl('CVSS 4.0 (5 affected sites)'), 'medium');
+  // A score after a long CVSS 4.0 vector (past 120 characters) is still found.
+  const longVector = 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:A/CR:H/IR:H/AR:H/MAV:N/MAC:L/MAT:N/MPR:N/MUI:N/MVC:H/MVI:H/MVA:H/S:N/AU:N/R:A';
+  assert.ok(longVector.length > 120 && longVector.length < 195, String(longVector.length));
+  assert.strictEqual(lvl(longVector + ' 9.8'), 'critical');
+  // Only a number that directly follows "cvss" (or its version and vector) counts.
+  assert.strictEqual(lvl('CVSS not computed, 3 sites affected'), null);
+  assert.strictEqual(lvl('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H, affects 3 sites'), null);
+  assert.strictEqual(lvl('CVSS base score: 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS v3.1 base score 7.5'), 'high');
+  assert.strictEqual(lvl('CVSS 9.8.'), 'critical');
+  // A bare major version before the score is skipped too; alone it is a score.
+  assert.strictEqual(lvl('CVSS v3: 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS v4: 9.3'), 'critical');
+  assert.strictEqual(lvl('CVSS 3 9.8'), 'critical');
+  assert.strictEqual(lvl('CVSS 3'), 'low');
+});
+
+test('every kind has found and closed, and status keys are unique', () => {
+  for (const kind of Object.keys(STATUSES)) {
+    const keys = STATUSES[kind].map((s) => s.key);
+    assert.ok(keys.includes('found') && keys.includes('closed'), kind);
+    assert.strictEqual(new Set(keys).size, keys.length, kind);
+  }
+});

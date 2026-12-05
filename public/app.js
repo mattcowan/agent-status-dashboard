@@ -49,6 +49,19 @@ const state = {
   // cards nobody remembers ticking.
   selecting: false,        // the ☐ Select toggle: checkboxes on cards + the bulk bar
   selected: new Set(),     // card ids ticked — always a subset of what render() drew
+  // The Issues tab (issue #48). The filters and the sort persist, like the
+  // board's; the search box does not, for the reason projectQuery gives.
+  issues: [],              // last /api/issues payload
+  // The status, severity and bounty tables the server sends with it.
+  issueMeta: { statuses: {}, done: [], severities: [], bounty: [] },
+  issuesLoaded: false,
+  issueKind: '',           // '' | 'bug' | 'upstream' | 'security' (persisted)
+  issueStatus: 'open',     // 'open' | '' | a status key (persisted)
+  issueProject: '',        // '' | a repo or slug the items carry (persisted)
+  issueBounty: '',         // '' | 'eligible' | 'maybe' | 'ineligible' | 'none' (persisted)
+  issueSort: 'updated',    // 'updated' | 'severity' | 'bounty' (persisted)
+  issueQuery: '',
+  openIssues: new Set(),   // ids whose <details> is open, kept across rebuilds
 };
 
 // Column state from the previous refresh, for notification diffing. null until
@@ -91,7 +104,16 @@ function loadPrefs() {
       : PROJECT_SORT_DEFAULT_DIR[state.projectSort];
     // Same guard as the filters: an unknown stored value must not leave the
     // page with no panel showing and no obvious way back.
-    state.view = ['board', 'projects', 'archive'].includes(p.view) ? p.view : 'board';
+    state.view = ['board', 'projects', 'archive', 'issues'].includes(p.view) ? p.view : 'board';
+    state.issueKind = ['bug', 'upstream', 'security'].includes(p.issueKind) ? p.issueKind : '';
+    state.issueBounty = ['eligible', 'maybe', 'ineligible', 'none'].includes(p.issueBounty) ? p.issueBounty : '';
+    state.issueSort = ['updated', 'severity', 'bounty'].includes(p.issueSort) ? p.issueSort : 'updated';
+    // Built from the items, like the status keys: shape only here, and
+    // renderIssueProjectFilter() drops a project no item carries any more.
+    state.issueProject = typeof p.issueProject === 'string' && /^[A-Za-z0-9@._\/-]{0,140}$/.test(p.issueProject) ? p.issueProject : '';
+    // The status keys come from the server, so only the shape is checked here;
+    // renderIssueStatusFilter() falls back to Open when the key is not offered.
+    state.issueStatus = typeof p.issueStatus === 'string' && /^[a-z-]{0,40}$/.test(p.issueStatus) ? p.issueStatus : 'open';
     state.expanded = new Set(Array.isArray(p.expanded) ? p.expanded : []);
   } catch (_) { /* storage unavailable — keep defaults */ }
 }
@@ -107,7 +129,7 @@ function savePrefs() {
     const expanded = state.cards.length
       ? Array.from(state.expanded).filter((id) => onBoard.has(id))
       : Array.from(state.expanded);
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ fillWidth: state.fillWidth, showDone: state.showDone, notify: state.notify, life: state.life, cmd: state.cmd, boardSort: state.boardSort, boardSortDir: state.boardSortDir, projectSort: state.projectSort, projectSortDir: state.projectSortDir, view: state.view, expanded }));
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ fillWidth: state.fillWidth, showDone: state.showDone, notify: state.notify, life: state.life, cmd: state.cmd, boardSort: state.boardSort, boardSortDir: state.boardSortDir, projectSort: state.projectSort, projectSortDir: state.projectSortDir, view: state.view, issueKind: state.issueKind, issueStatus: state.issueStatus, issueProject: state.issueProject, issueBounty: state.issueBounty, issueSort: state.issueSort, expanded }));
   } catch (_) { /* best effort */ }
 }
 
@@ -388,6 +410,7 @@ async function refresh() {
   document.getElementById('refreshNote').textContent = 'updated ' + new Date().toLocaleTimeString();
   if (state.view === 'archive') refreshArchive();
   if (state.view === 'projects') refreshProjectRows();
+  if (state.view === 'issues') refreshIssues();
 }
 
 async function refreshProjects() {
@@ -1244,6 +1267,723 @@ async function refreshArchive() {
   cards.forEach((c) => list.appendChild(cardNode(c, true)));
 }
 
+// ---------- issues tab (issue #48) ----------
+//
+// Bugs, upstream bugs and security reports that sessions add through
+// `status.js issue add`. This view only READS what they add, changes the
+// status and a few hand-kept fields, and builds links for the user to open.
+// It never posts anywhere: a new-issue link opens GitHub's own form, prefilled,
+// for the user to check and submit.
+//
+// Two rules hold for every link built here:
+//   * every href is http(s) — server-validated URLs, or GitHub URLs assembled
+//     from a server-validated owner/repo with every other part encoded;
+//   * a SECURITY item gets no link that would put its text in public (no
+//     new-issue page, no compare page). Its actions are the reporting channel,
+//     GitHub's private advisory form, and a copy button.
+//
+// The copy texts leave out where the item was found (foundIn), local paths and
+// local mitigations: those name client sites and private repos, and the copy
+// is meant to be pasted into an upstream form.
+
+// GitHub refuses URLs past roughly 8 KB; stay under it with room to spare, as
+// the pr-description skill's link script does.
+const GH_MAX_URL = 7000;
+const GH_REPO_SHAPE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+
+// Shown in the item's detail list, in this order. 'text' keeps line breaks and
+// links URLs; 'path' adds a copy button; 'draft' is an { title, body } object.
+const ISSUE_FIELDS = [
+  ['id', 'Id', 'path'],
+  ['repo', 'Repository'],
+  ['repoUrl', 'Home page', 'text'],
+  ['product', 'Product'],
+  ['slug', 'Slug'],
+  ['foundIn', 'Found in'],
+  ['versions', 'Versions', 'text'],
+  ['severityLevel', 'Severity level', 'severities'],
+  ['severity', 'Severity'],
+  ['bounty', 'Bug bounty', 'bounty'],
+  ['bountyProgram', 'Bounty program'],
+  ['bountyUrl', 'Bounty program link', 'text'],
+  ['bountyNotes', 'Bounty notes', 'text'],
+  ['class', 'Class'],
+  ['auth', 'Access needed'],
+  ['cve', 'CVE'],
+  ['trackingId', 'Tracking id'],
+  ['reportedAt', 'Reported on'],
+  ['deadline', 'Deadline'],
+  ['fixedIn', 'Fixed in'],
+  ['summary', 'Summary', 'text'],
+  ['impact', 'Impact', 'text'],
+  ['steps', 'Steps to reproduce', 'text'],
+  ['expected', 'Expected', 'text'],
+  ['actual', 'Actual', 'text'],
+  ['evidence', 'Evidence', 'text'],
+  ['verification', 'Verification', 'text'],
+  ['search', 'Searched upstream', 'text'],
+  ['fix', 'Proposed fix', 'text'],
+  ['workaround', 'Local workaround', 'text'],
+  ['localMitigation', 'Local mitigation', 'text'],
+  ['channel', 'Reporting channel', 'text'],
+  ['poc', 'Proof of concept files', 'text'],
+  ['draftPath', 'Draft file', 'file'],
+  ['localRepo', 'Local checkout', 'folder'],
+  ['issueDraft', 'Issue draft', 'draft'],
+  ['prDraft', 'Pull request draft', 'draft'],
+  ['notes', 'Notes', 'text'],
+];
+
+let issuesSig = '';
+let issuesPending = false;
+let issuesSubText = '';
+let editingIssue = null;
+// Raised each time the edit dialog opens, so a save that finishes late closes
+// the dialog only if it is still the same edit.
+let issueEditSession = 0;
+// A status picked in an item's select but not saved yet, by item id. A
+// rebuild draws the select from this, so a refresh while focus is on Save
+// status does not reset the choice.
+const issueStatusDrafts = new Map();
+// Status saves in flight, per item id (a count, so a second click on Save
+// status does not end the first one's guard). refreshIssues() keeps these
+// items' drafts even when a draft equals the server status: the server still
+// has the old status, and the save that lands next would replace the choice.
+const issueStatusSaving = new Map();
+// Each GET of the issues gets a number. issuesAppliedSeq is the newest one
+// drawn, so a response that arrives after a newer one is dropped (only a
+// newer response, not a newer request: with a slow server every request
+// overlaps the next poll, and the list would never update).
+// issueStatusSaveEnds holds, per item id, the newest request number at the
+// moment a status save for it ended. A response to a request made before
+// then may predate the save, so it must not drop that item's draft.
+let issuesRequestSeq = 0;
+let issuesAppliedSeq = 0;
+const issueStatusSaveEnds = new Map();
+
+function issueStatusLabel(kind, key) {
+  const list = (state.issueMeta.statuses && state.issueMeta.statuses[kind]) || [];
+  const s = list.find((x) => x.key === key);
+  return s ? s.label : key;
+}
+
+function issueIsDone(i) {
+  return (state.issueMeta.done || []).includes(i.status);
+}
+
+const ISSUE_KIND_LABELS = { bug: 'Bug', upstream: 'Upstream', security: 'Security' };
+
+// A label from one of the { key, label } tables the server sends: 'severities'
+// or 'bounty'. The key itself when the table has no such entry.
+function issueMetaLabel(table, key) {
+  const s = (state.issueMeta[table] || []).find((x) => x.key === key);
+  return s ? s.label : key;
+}
+
+// The item's group for the Project filter: its repo, else its slug.
+function issueProjectKey(i) {
+  return i.repo || i.slug || '';
+}
+
+// Sort ranks. Unknown or unset values rank after every known one, so an item
+// nobody has assessed never sorts above one that was.
+function issueRank(keys, k) {
+  const n = keys.indexOf(k);
+  return n < 0 ? keys.length : n;
+}
+const BOUNTY_ORDER = ['eligible', 'maybe', undefined, 'ineligible'];
+
+function issueCompare(a, b) {
+  const sev = (state.issueMeta.severities || []).map((s) => s.key);
+  const bySeverity = issueRank(sev, a.severityKey) - issueRank(sev, b.severityKey);
+  // The server sends newest change first; Array.prototype.sort is stable, so
+  // ties keep that order.
+  if (state.issueSort === 'severity') return bySeverity;
+  if (state.issueSort === 'bounty') return issueRank(BOUNTY_ORDER, a.bounty) - issueRank(BOUNTY_ORDER, b.bounty) || bySeverity;
+  return 0;
+}
+
+function issueSay(text) {
+  const n = document.getElementById('issueNote');
+  if (!n) return;
+  // Emptied first so the same sentence twice is announced twice.
+  n.textContent = '';
+  setTimeout(() => { n.textContent = text; }, 30);
+}
+
+async function refreshIssues() {
+  const seq = ++issuesRequestSeq;
+  let r;
+  try { r = await api('GET', '/api/issues'); } catch (_) { r = { ok: false }; }
+  if (!r.ok || !r.json) {
+    if (!state.issuesLoaded) setIssuesSub('The issues could not be loaded. The page tries again on the next refresh.');
+    return;
+  }
+  if (seq <= issuesAppliedSeq) return;
+  issuesAppliedSeq = seq;
+  state.issues = Array.isArray(r.json.issues) ? r.json.issues : [];
+  // Drop unsaved status choices for items that are gone (deleted in another
+  // tab or by the CLI) or that now match the server status. A draft equal to
+  // the server status stays while a save for that item is in flight, and when
+  // this response was requested before the item's last save ended.
+  const byId = new Map(state.issues.map((x) => [x.id, x]));
+  for (const [id, v] of issueStatusDrafts) {
+    const it = byId.get(id);
+    const stale = seq <= (issueStatusSaveEnds.get(id) || 0);
+    if (!it || (it.status === v && !issueStatusSaving.has(id) && !stale)) issueStatusDrafts.delete(id);
+  }
+  state.issueMeta = {
+    statuses: r.json.statuses || {}, done: r.json.done || [],
+    severities: Array.isArray(r.json.severities) ? r.json.severities : [],
+    bounty: Array.isArray(r.json.bounty) ? r.json.bounty : [],
+  };
+  state.issuesLoaded = true;
+  renderIssueStatusFilter();
+  renderIssueProjectFilter();
+  renderIssues();
+}
+
+// One option per repo or slug the items carry, with its item count. Rebuilt
+// through setOptions(), which leaves the select alone while it is in use.
+function renderIssueProjectFilter() {
+  const sel = document.getElementById('issueProject');
+  if (!sel) return;
+  const counts = new Map();
+  state.issues.forEach((i) => {
+    const k = issueProjectKey(i);
+    if (k) counts.set(k, (counts.get(k) || 0) + 1);
+  });
+  const keys = Array.from(counts.keys()).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  let html = '<option value="">All projects</option>';
+  keys.forEach((k) => {
+    html += '<option value="' + escapeHtml(k) + '">' + escapeHtml(k + ' (' + counts.get(k) + ')') + '</option>';
+  });
+  setOptions(sel, html);
+  sel.value = state.issueProject;
+  // A remembered project that no item carries any more falls back to all.
+  if (sel.value !== state.issueProject) { state.issueProject = ''; sel.value = ''; savePrefs(); }
+}
+
+// Status keys repeat across kinds (found, verified, closed), so the filter
+// lists each key once, with both labels when the kinds word it differently.
+function renderIssueStatusFilter() {
+  const sel = document.getElementById('issueStatus');
+  if (!sel) return;
+  const labels = new Map();
+  for (const kind of Object.keys(state.issueMeta.statuses || {})) {
+    for (const s of state.issueMeta.statuses[kind]) {
+      const have = labels.get(s.key) || [];
+      if (!have.includes(s.label)) have.push(s.label);
+      labels.set(s.key, have);
+    }
+  }
+  let html = '<option value="open">Open</option><option value="">Any status</option>';
+  labels.forEach((l, key) => {
+    html += '<option value="' + escapeHtml(key) + '">' + escapeHtml(l.join(' / ')) + '</option>';
+  });
+  setOptions(sel, html);
+  sel.value = state.issueStatus;
+  // A remembered status that no longer exists falls back to Open rather than
+  // leaving an empty list with no visible reason.
+  if (sel.value !== state.issueStatus) { state.issueStatus = 'open'; sel.value = 'open'; savePrefs(); }
+}
+
+function issueMatches(i) {
+  if (state.issueKind && i.kind !== state.issueKind) return false;
+  if (state.issueStatus === 'open' && issueIsDone(i)) return false;
+  if (state.issueStatus && state.issueStatus !== 'open' && i.status !== state.issueStatus) return false;
+  if (state.issueProject && issueProjectKey(i) !== state.issueProject) return false;
+  if (state.issueBounty === 'none' ? !!i.bounty : state.issueBounty && i.bounty !== state.issueBounty) return false;
+  const q = state.issueQuery.trim().toLowerCase();
+  if (q) {
+    const hay = [i.id, i.title, i.repo, i.slug, i.product, i.foundIn, i.class, i.cve, i.severity, i.bountyProgram].join(' ').toLowerCase();
+    if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
+  }
+  return true;
+}
+
+// Written only when the words change, so a background refresh does not
+// announce the same count again.
+function setIssuesSub(text) {
+  if (text === issuesSubText) return;
+  issuesSubText = text;
+  document.getElementById('issuesSub').textContent = text;
+}
+
+// Rebuild the list only when what it would draw changed, and never under a
+// control in use: a status <select> rebuilt while open closes in the user's
+// hand. A skipped rebuild runs when focus leaves that control (the focusout
+// listener in wireIssues). Focus is put back by data-focus-key afterwards,
+// because every node is new.
+function renderIssues(force) {
+  const listEl = document.getElementById('issueList');
+  if (!listEl) return;
+  const shown = state.issues.filter(issueMatches).sort(issueCompare);
+  const total = state.issues.length;
+  setIssuesSub(total ? (shown.length === total ? plural(total, 'item') : shown.length + ' of ' + plural(total, 'item') + ' shown') : '');
+  // The minute is in the signature so "updated 5m ago" does not freeze while
+  // nothing else changes. A once-a-minute rebuild keeps open items open and
+  // focus where it was, and is still skipped under a control in use.
+  const sig = Math.floor(Date.now() / 60000) + JSON.stringify(shown);
+  if (!force && sig === issuesSig) return;
+  const active = document.activeElement;
+  const inList = active && listEl.contains(active);
+  if (!force && inList && /^(SELECT|INPUT|TEXTAREA)$/.test(active.tagName)) { issuesPending = true; return; }
+  issuesSig = sig;
+  issuesPending = false;
+  const focusKey = inList && active.dataset ? active.dataset.focusKey : null;
+  // The open item is kept by state.openIssues; the sections inside it (starter
+  // prompt, draft text, history) are kept here, by their summary's focus key.
+  const openParts = new Set(Array.from(listEl.querySelectorAll('details.issue details[open] > summary[data-focus-key]'))
+    .map((s) => s.dataset.focusKey));
+  listEl.innerHTML = '';
+  if (!shown.length) {
+    listEl.appendChild(el('p', { class: 'col-empty', text: total
+      ? 'No item matches these filters.'
+      : 'Nothing is tracked yet. A session adds an item with status.js issue add.' }, []));
+  }
+  shown.forEach((i) => listEl.appendChild(issueNode(i)));
+  if (openParts.size) {
+    listEl.querySelectorAll('details.issue details > summary[data-focus-key]').forEach((s) => {
+      if (openParts.has(s.dataset.focusKey)) s.parentElement.open = true;
+    });
+  }
+  if (focusKey) {
+    const n = Array.from(listEl.querySelectorAll('[data-focus-key]')).find((x) => x.dataset.focusKey === focusKey);
+    if (n) n.focus();
+    else document.getElementById('issuesSection').focus();
+  }
+}
+
+// Text with its line breaks kept and its http(s) URLs made into links. Built
+// node by node, never through innerHTML: this is text a session wrote.
+function richText(text) {
+  const box = el('div', { class: 'issue-text' }, []);
+  String(text).split(/(https?:\/\/[^\s<>"'`)\]]+)/).forEach((part, n) => {
+    if (n % 2 === 1) {
+      let ok = false;
+      try { ok = /^https?:$/.test(new URL(part).protocol); } catch (_) { /* text */ }
+      if (ok) { box.appendChild(el('a', { href: part, target: '_blank', rel: 'noopener noreferrer' }, [part])); return; }
+    }
+    box.appendChild(document.createTextNode(part));
+  });
+  return box;
+}
+
+function copyButton(label, text, focusKey, what) {
+  return el('button', {
+    type: 'button', class: 'small ghost', 'data-focus-key': focusKey,
+    onclick: async () => {
+      const ok = await copyText(text);
+      issueSay(ok ? what + ' copied.' : 'Copy failed. Select the text and copy it by hand.');
+    },
+  }, [label]);
+}
+
+function linkButton(label, href, focusKey, title) {
+  return el('a', { class: 'btn-link small', href: href, target: '_blank', rel: 'noopener noreferrer', 'data-focus-key': focusKey, title: title || null }, [label]);
+}
+
+// The upstream issue text: the session's draft if it wrote one, otherwise one
+// assembled from the fields. Headings follow the shape of Gutenberg's bug form,
+// which reads well in most repositories. foundIn, workaround and paths are left
+// out on purpose (see the header of this section).
+function upstreamIssueText(i) {
+  if (i.issueDraft && i.issueDraft.body) return i.issueDraft.body;
+  const parts = [];
+  const add = (h, v) => { if (v) parts.push('### ' + h + '\n\n' + v); };
+  add('Description', i.summary);
+  add('Step-by-step reproduction instructions', i.steps);
+  add('Expected behavior', i.expected);
+  add('Actual behavior', i.actual);
+  add('Evidence', i.evidence);
+  add('Environment info', i.versions);
+  return parts.join('\n\n');
+}
+
+function securityReportText(i) {
+  if (i.issueDraft && i.issueDraft.body) return i.issueDraft.body;
+  const lines = [];
+  const add = (h, v) => { if (v) lines.push('**' + h + ':** ' + v); };
+  add('Title', i.title);
+  add('Product', i.product);
+  add('Vulnerability class', i.class);
+  add('Severity', i.severity);
+  add('Access needed', i.auth);
+  add('Versions', i.versions);
+  const blocks = [lines.join('\n')];
+  const block = (h, v) => { if (v) blocks.push('### ' + h + '\n\n' + v); };
+  block('Impact', i.impact);
+  block('Summary', i.summary);
+  block('Steps to reproduce', i.steps);
+  block('Evidence', i.evidence);
+  if (i.poc) blocks.push('### Proof of concept\n\nAttached separately.');
+  return blocks.join('\n\n');
+}
+
+// GitHub's prefilled new-issue page. The body goes in only while the URL stays
+// under GH_MAX_URL; `fits` tells the caller to offer the copy button instead.
+function newIssueUrl(i) {
+  if (!GH_REPO_SHAPE.test(i.repo || '')) return null;
+  const d = i.issueDraft || {};
+  let url = 'https://github.com/' + i.repo + '/issues/new?title=' + encodeURIComponent(d.title || i.title);
+  // An issue FORM (a .yml template) ignores `body`: its fields prefill only by
+  // their own ids, and Gutenberg's bug form gives its textareas none. So with a
+  // template the link carries the title and the form, and the text is copied.
+  if (d.template) return { url: url + '&template=' + encodeURIComponent(d.template), fits: false };
+  const withBody = url + '&body=' + encodeURIComponent(upstreamIssueText(i));
+  return withBody.length <= GH_MAX_URL ? { url: withBody, fits: true } : { url: url, fits: false };
+}
+
+// The compare page for the fix branch. base...branch on the same repository,
+// base...owner:branch when the branch is on a fork (prDraft.head).
+function compareUrl(i) {
+  const p = i.prDraft || {};
+  if (!GH_REPO_SHAPE.test(i.repo || '') || !p.branch || !p.base) return null;
+  const head = (p.head ? encodeURIComponent(p.head) + ':' : '') + encodeURIComponent(p.branch);
+  let url = 'https://github.com/' + i.repo + '/compare/' + encodeURIComponent(p.base) + '...' + head + '?expand=1';
+  if (p.title) url += '&title=' + encodeURIComponent(p.title);
+  const withBody = p.body ? url + '&body=' + encodeURIComponent(p.body) : url;
+  return withBody.length <= GH_MAX_URL ? { url: withBody, fits: true } : { url: url, fits: !p.body };
+}
+
+function issueActions(i) {
+  const k = (s) => s + ':' + i.id;
+  const out = [];
+  if (i.kind === 'security') {
+    if (i.channelUrl) out.push(linkButton('Open reporting channel ↗', i.channelUrl, k('chan')));
+    if (i.advisoryUrl) out.push(linkButton('Open report ↗', i.advisoryUrl, k('adv')));
+    if (GH_REPO_SHAPE.test(i.repo || '')) {
+      out.push(linkButton('Private advisory form ↗', 'https://github.com/' + i.repo + '/security/advisories/new', k('ghsa'),
+        'Works only when the repository has private vulnerability reporting turned on. Nothing is filled in.'));
+    }
+    out.push(copyButton('Copy report text', securityReportText(i), k('copyrep'), 'Report text'));
+  } else {
+    if (i.issueUrl) out.push(linkButton('Open issue ↗', i.issueUrl, k('iss')));
+    else {
+      const n = newIssueUrl(i);
+      if (n) out.push(linkButton(n.fits ? 'New issue on GitHub ↗' : 'New issue on GitHub (title only) ↗', n.url, k('newiss'),
+        n.fits ? 'Opens GitHub with the title and text filled in. Check it, then submit.'
+          : 'Opens GitHub with the title filled in. Copy the issue text, then paste it into the form.'));
+    }
+    const text = upstreamIssueText(i);
+    if (text) out.push(copyButton('Copy issue text', text, k('copyiss'), 'Issue text'));
+    if (i.prUrl) out.push(linkButton('Open pull request ↗', i.prUrl, k('pr')));
+    else {
+      const c = compareUrl(i);
+      if (c) out.push(linkButton(c.fits ? 'Open pull request page ↗' : 'Open pull request page (no description) ↗', c.url, k('cmp'),
+        'Opens GitHub\'s compare page for the fix branch. The branch must be pushed first.'));
+    }
+    if (i.prDraft && i.prDraft.body) out.push(copyButton('Copy PR description', i.prDraft.body, k('copypr'), 'Pull request description'));
+  }
+  if (isAbsolutePath(i.draftPath)) {
+    // No target=_blank (linkButton sets one): with a vscode: link it leaves an
+    // empty browser tab behind. The board's "Open in VS Code" has none either.
+    out.push(el('a', { class: 'btn-link small', href: vscodeFileUri(linkablePath(i.draftPath)), 'data-focus-key': k('draft'), title: 'Opens ' + i.draftPath + ' in VS Code' }, ['Open draft in VS Code']));
+  }
+  if (i.starterPrompt) out.push(copyButton('Copy starter prompt', i.starterPrompt, k('copyprompt'), 'Starter prompt'));
+  out.push(el('button', { type: 'button', class: 'small ghost', 'data-focus-key': k('edit'), 'aria-label': 'Edit ' + i.title, onclick: () => openIssueEdit(i) }, ['✎ Edit']));
+  out.push(el('button', { type: 'button', class: 'small ghost danger-ghost', 'data-focus-key': k('del'), 'aria-label': 'Delete ' + i.title, onclick: () => deleteIssue(i) }, ['Delete']));
+  return el('div', { class: 'issue-actions' }, out);
+}
+
+function issueStatusForm(i) {
+  const id = 'st-' + i.id;
+  const sel = el('select', { id: id, 'data-focus-key': 'st:' + i.id }, []);
+  const statuses = (state.issueMeta.statuses || {})[i.kind] || [];
+  const draft = issueStatusDrafts.get(i.id);
+  const picked = draft && statuses.some((s) => s.key === draft) ? draft : i.status;
+  statuses.forEach((s) => {
+    const o = el('option', { value: s.key }, [s.label]);
+    if (s.key === picked) o.selected = true;
+    sel.appendChild(o);
+  });
+  // Always record the choice, even one equal to i.status: while a save is
+  // pending, i.status is the old status, and a choice back to it must survive
+  // the rebuild that follows the save. refreshIssues() drops drafts that equal
+  // the server status.
+  sel.addEventListener('change', () => { issueStatusDrafts.set(i.id, sel.value); });
+  // A Save button rather than saving on change: on Windows, arrowing through a
+  // closed <select> fires change on every step, which would write a status
+  // (and a history line) for each option passed on the way.
+  const save = el('button', { type: 'button', class: 'small', 'data-focus-key': 'stsave:' + i.id, onclick: async () => {
+    // No "already" check against i.status here: after a save, i.status is
+    // stale until the refresh lands, so a choice back to it would be skipped
+    // while the server holds the other status. The server answers
+    // { unchanged: true } and writes no history line for a same-status save.
+    const value = sel.value;
+    let r;
+    issueStatusSaving.set(i.id, (issueStatusSaving.get(i.id) || 0) + 1);
+    try {
+      r = await api('POST', '/api/issues/' + encodeURIComponent(i.id), { status: value, by: 'dashboard' });
+    } catch (_) {
+      // No answer from the server: the status may or may not have changed.
+      issueSay('The dashboard server did not answer. The status may not be saved. Refresh the page to see the current status.');
+      return;
+    } finally {
+      const left = (issueStatusSaving.get(i.id) || 1) - 1;
+      if (left > 0) issueStatusSaving.set(i.id, left); else issueStatusSaving.delete(i.id);
+      issueStatusSaveEnds.set(i.id, issuesRequestSeq);
+    }
+    if (!r.ok) { issueSay((r.json && r.json.error) || 'The status could not be saved.'); return; }
+    // Clear the draft only if it is still the value saved: a choice made
+    // while the request was pending stays for the rebuild to show.
+    if (issueStatusDrafts.get(i.id) === value) issueStatusDrafts.delete(i.id);
+    issueSay(r.json && r.json.unchanged
+      ? 'The status is already ' + issueStatusLabel(i.kind, value) + '.'
+      : 'Status saved: ' + issueStatusLabel(i.kind, value) + '.');
+    await refreshIssues();
+    refresh();
+  } }, ['Save status']);
+  return el('div', { class: 'issue-status-form' }, [el('label', { for: id }, ['Status']), sel, save]);
+}
+
+function issueFieldList(i) {
+  const dl = el('dl', { class: 'issue-fields' }, []);
+  for (const [key, label, type] of ISSUE_FIELDS) {
+    const v = i[key];
+    if (!v) continue;
+    let dd;
+    if (type === 'draft') {
+      const parts = [];
+      if (v.title) parts.push(el('div', {}, [el('strong', {}, ['Title: ']), v.title]));
+      if (v.base || v.branch) parts.push(el('div', {}, [el('strong', {}, ['Branch: ']), (v.head ? v.head + ':' : '') + (v.branch || '?') + ' → ' + (v.base || '?')]));
+      if (v.template) parts.push(el('div', {}, [el('strong', {}, ['Form: ']), v.template]));
+      if (v.body) {
+        parts.push(el('details', { class: 'issue-draft' }, [
+          el('summary', { 'data-focus-key': 'draft-' + key + ':' + i.id }, ['Show the text']),
+          richText(v.body),
+        ]));
+      }
+      dd = el('dd', {}, parts);
+    } else if (type === 'path' || type === 'file' || type === 'folder') {
+      // A file or folder path is a vscode:// link (see vscodeFileUri for why
+      // not file://). The link text is the path itself, so the name a screen
+      // reader reads is the place it opens.
+      const linked = type !== 'path' && isAbsolutePath(v);
+      const shown = linked
+        ? el('a', {
+          href: type === 'file' ? vscodeFileUri(linkablePath(v)) : vscodeFolderUri(linkablePath(v)),
+          'data-focus-key': 'open-' + key + ':' + i.id,
+          title: type === 'file' ? 'Opens the file in VS Code' : 'Opens the folder in a new VS Code window',
+        }, [el('code', {}, [v])])
+        : el('code', {}, [v]);
+      dd = el('dd', { class: 'issue-path' }, [shown, ' ', copyButton('Copy', v, 'copy-' + key + ':' + i.id, label)]);
+    } else if (type === 'text') {
+      dd = el('dd', {}, [richText(v)]);
+    } else if (type === 'severities' || type === 'bounty') {
+      dd = el('dd', {}, [issueMetaLabel(type, v)]);
+    } else {
+      dd = el('dd', {}, [v]);
+    }
+    dl.appendChild(el('dt', {}, [label]));
+    dl.appendChild(dd);
+  }
+  return dl;
+}
+
+function issueHistory(i) {
+  const list = (i.history || []).slice().reverse();
+  if (!list.length) return null;
+  return el('details', { class: 'issue-history' }, [
+    el('summary', { 'data-focus-key': 'hist:' + i.id }, ['History (' + list.length + ')']),
+    el('ol', {}, list.map((h) => el('li', {}, [
+      el('span', { class: 'issue-when' }, [dateClock(h.at)]), ' ',
+      h.by ? el('span', { class: 'issue-by' }, [h.by + ': ']) : null,
+      h.text || '',
+    ]))),
+  ]);
+}
+
+function issueNode(i) {
+  const details = el('details', { class: 'issue issue-' + i.kind + (issueIsDone(i) ? ' is-done' : '') }, []);
+  if (state.openIssues.has(i.id)) details.open = true;
+  details.addEventListener('toggle', () => {
+    if (details.open) state.openIssues.add(i.id); else state.openIssues.delete(i.id);
+  });
+  // The badge names the level, not the whole severity text (which can run to
+  // 200 characters); the text is in the field list. Text with no level word in
+  // it still shows, as it is.
+  const sev = i.severityKey
+    ? badge('sev sev-' + i.severityKey, ['Severity: ' + issueMetaLabel('severities', i.severityKey)])
+    : i.severity ? badge('sev', ['Severity: ' + i.severity]) : null;
+  const bounty = i.bounty ? badge('bounty bounty-' + i.bounty, ['Bounty: ' + issueMetaLabel('bounty', i.bounty)]) : null;
+  const where = i.repo || i.slug || i.product;
+  details.appendChild(el('summary', { 'data-focus-key': 'sum:' + i.id }, [
+    el('span', { class: 'issue-kind' }, [ISSUE_KIND_LABELS[i.kind] || i.kind]),
+    el('span', { class: 'issue-title' }, [i.title]),
+    el('span', { class: 'issue-meta' }, [
+      badge('issue-status st-' + i.status, [issueStatusLabel(i.kind, i.status)]),
+      sev,
+      bounty,
+      where ? badge('', [where]) : null,
+      i.issueUrl ? badge('', ['issue filed']) : null,
+      i.prUrl ? badge('', ['PR open']) : null,
+      el('span', { class: 'issue-age' }, ['updated ' + relTime(i.updatedAt)]),
+    ]),
+  ]));
+  const body = el('div', { class: 'issue-body' }, [
+    issueActions(i),
+    issueStatusForm(i),
+    i.starterPrompt ? el('details', { class: 'issue-draft' }, [
+      el('summary', { 'data-focus-key': 'prompt:' + i.id }, ['Starter prompt']),
+      el('pre', { class: 'issue-prompt' }, [i.starterPrompt]),
+    ]) : null,
+    issueFieldList(i),
+    issueHistory(i),
+  ]);
+  details.appendChild(body);
+  return details;
+}
+
+async function deleteIssue(i) {
+  // confirm() is modal and keyboard-safe, and a delete here cannot be undone:
+  // the CLI has no delete, so this is the only way an item goes away.
+  if (!window.confirm('Delete "' + i.title + '"? This cannot be undone.')) return;
+  let r;
+  try {
+    r = await api('DELETE', '/api/issues/' + encodeURIComponent(i.id));
+  } catch (_) {
+    // No answer: keep the item shown until a refresh says otherwise.
+    issueSay('The dashboard server did not answer. The item may not be deleted. Refresh the page to see the current list.');
+    return;
+  }
+  if (!r.ok) {
+    issueSay(r.status === 404 ? 'The item is already deleted.' : ((r.json && r.json.error) || 'The item could not be deleted.'));
+    if (r.status === 404) { await refreshIssues(); refresh(); }
+    return;
+  }
+  state.openIssues.delete(i.id);
+  issueStatusDrafts.delete(i.id);
+  issueSay('Deleted "' + i.title + '".');
+  await refreshIssues();
+  document.getElementById('issuesSection').focus();
+  refresh();
+}
+
+function openIssueEdit(i) {
+  const dlg = document.getElementById('issueEditDialog');
+  if (!dlg || dlg.open) return;
+  editingIssue = i;
+  issueEditSession += 1;
+  const set = (id, v) => { document.getElementById(id).value = v || ''; };
+  document.getElementById('issueEditTitle').textContent = 'Edit ' + ({ bug: 'bug', upstream: 'upstream bug', security: 'security report' }[i.kind] || 'item');
+  document.getElementById('issueEditId').textContent = i.id;
+  set('issueEditName', i.title);
+  set('issueEditRepo', i.repo);
+  set('issueEditSlug', i.slug);
+  // The empty choice follows the severity text, and says what that gives now.
+  const sevSel = document.getElementById('issueEditSeverityLevel');
+  const fromText = i.severityLevel ? null : i.severityKey;
+  sevSel.innerHTML = '';
+  sevSel.appendChild(el('option', { value: '' }, [fromText ? 'From the severity text (' + issueMetaLabel('severities', fromText) + ')' : 'Not set']));
+  (state.issueMeta.severities || []).forEach((s) => sevSel.appendChild(el('option', { value: s.key }, [s.label])));
+  sevSel.value = i.severityLevel || '';
+  document.getElementById('issueEditSeverityHint').textContent = i.severity ? 'Severity text: ' + i.severity : '';
+  set('issueEditBounty', i.bounty);
+  set('issueEditBountyProgram', i.bountyProgram);
+  set('issueEditBountyUrl', i.bountyUrl);
+  set('issueEditIssueUrl', i.issueUrl);
+  set('issueEditPrUrl', i.prUrl);
+  set('issueEditAdvisoryUrl', i.advisoryUrl);
+  set('issueEditNotes', i.notes);
+  set('issueEditPrompt', i.starterPrompt);
+  set('issueEditNote', '');
+  const sel = document.getElementById('issueEditStatus');
+  sel.innerHTML = '';
+  ((state.issueMeta.statuses || {})[i.kind] || []).forEach((s) => sel.appendChild(el('option', { value: s.key }, [s.label])));
+  sel.value = i.status;
+  document.getElementById('issueEditError').textContent = '';
+  dlg.showModal();
+  document.getElementById('issueEditName').focus();
+}
+
+async function saveIssueEdit(e) {
+  e.preventDefault();
+  const dlg = document.getElementById('issueEditDialog');
+  const errEl = document.getElementById('issueEditError');
+  if (!editingIssue) { dlg.close(); return; }
+  const session = issueEditSession;
+  const v = (id) => document.getElementById(id).value;
+  errEl.textContent = '';
+  let r;
+  try {
+    r = await api('POST', '/api/issues/' + encodeURIComponent(editingIssue.id), {
+      title: v('issueEditName'), status: v('issueEditStatus'), repo: v('issueEditRepo'), slug: v('issueEditSlug'),
+      severityLevel: v('issueEditSeverityLevel'), bounty: v('issueEditBounty'),
+      bountyProgram: v('issueEditBountyProgram'), bountyUrl: v('issueEditBountyUrl'),
+      issueUrl: v('issueEditIssueUrl'), prUrl: v('issueEditPrUrl'), advisoryUrl: v('issueEditAdvisoryUrl'),
+      notes: v('issueEditNotes'), starterPrompt: v('issueEditPrompt'), note: v('issueEditNote'),
+      by: 'dashboard',
+    });
+  } catch (_) { r = { ok: false, json: null }; }
+  // Another edit owns the dialog now: its fields are not this save's to mark.
+  if (session !== issueEditSession) { if (r.ok) { await refreshIssues(); refresh(); } return; }
+  if (!r.ok) {
+    errEl.textContent = (r.json && r.json.error) || 'The item could not be saved.';
+    // Put focus on the box the message names, when it names one.
+    const msg = errEl.textContent;
+    const target = /^title/.test(msg) ? 'issueEditName' : /^repo/.test(msg) ? 'issueEditRepo'
+      : /^slug/.test(msg) ? 'issueEditSlug' : /bountyUrl/.test(msg) ? 'issueEditBountyUrl'
+      : /^bountyProgram/.test(msg) ? 'issueEditBountyProgram'
+      : /issueUrl/.test(msg) ? 'issueEditIssueUrl' : /prUrl/.test(msg) ? 'issueEditPrUrl'
+      : /advisoryUrl/.test(msg) ? 'issueEditAdvisoryUrl' : /^status/.test(msg) ? 'issueEditStatus' : null;
+    if (target) document.getElementById(target).focus();
+    return;
+  }
+  await refreshIssues();
+  refresh();
+  // The user can cancel while the save runs and open another item's edit; a
+  // late finish must not close that one.
+  if (session === issueEditSession) dlg.close();
+}
+
+(function wireIssues() {
+  const kindSel = document.getElementById('issueKind');
+  const statusSel = document.getElementById('issueStatus');
+  const search = document.getElementById('issueSearch');
+  const listEl = document.getElementById('issueList');
+  if (!kindSel || !listEl) return;
+  // The controls' starting values are synced in setView(), not here: this runs
+  // before loadPrefs() has read the remembered filters.
+  kindSel.addEventListener('change', () => { state.issueKind = kindSel.value; savePrefs(); renderIssues(); });
+  statusSel.addEventListener('change', () => { state.issueStatus = statusSel.value; savePrefs(); renderIssues(); });
+  const projectSel = document.getElementById('issueProject');
+  const bountySel = document.getElementById('issueBounty');
+  const sortSel = document.getElementById('issueSort');
+  projectSel.addEventListener('change', () => { state.issueProject = projectSel.value; savePrefs(); renderIssues(); });
+  bountySel.addEventListener('change', () => { state.issueBounty = bountySel.value; savePrefs(); renderIssues(); });
+  sortSel.addEventListener('change', () => { state.issueSort = sortSel.value; savePrefs(); renderIssues(); });
+  search.addEventListener('input', () => { state.issueQuery = search.value; renderIssues(); });
+  search.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !search.value) return;
+    e.preventDefault();
+    search.value = '';
+    state.issueQuery = '';
+    renderIssues();
+  });
+  // A rebuild skipped under a control in use runs once focus has left it. The
+  // timeout lets focus land first, so a move to a control INSIDE the list is
+  // then restored by its data-focus-key.
+  listEl.addEventListener('focusout', () => {
+    setTimeout(() => { if (issuesPending) renderIssues(); }, 0);
+  });
+
+  const dlg = document.getElementById('issueEditDialog');
+  document.getElementById('issueEditForm').addEventListener('submit', saveIssueEdit);
+  document.getElementById('issueEditCancel').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('close', () => {
+    const id = editingIssue ? editingIssue.id : '';
+    editingIssue = null;
+    // The list was rebuilt while the dialog was open, so the Edit button that
+    // opened it is gone; focus its replacement.
+    const btn = id && Array.from(document.querySelectorAll('#issueList [data-focus-key]'))
+      .find((b) => b.dataset.focusKey === 'edit:' + id);
+    if (btn) btn.focus();
+    else if (document.activeElement === document.body) document.getElementById('issuesSection').focus();
+  });
+})();
+
 // ---------- card ----------
 
 function badge(cls, children) { return el('span', { class: 'badge ' + cls }, children); }
@@ -1260,9 +2000,32 @@ function badge(cls, children) { return el('span', { class: 'badge ' + cls }, chi
 // reuses the last active window, so opening one session's folder would replace
 // whatever you were looking at. VS Code strips the parameter before opening.
 function vscodeFolderUri(p) {
+  return vscodeFileUri(p) + '?windowId=_blank';
+}
+
+// The same URI without windowId: a FILE (an issue draft) opens as a tab in the
+// VS Code window last used, which is where a person reading it wants it.
+function vscodeFileUri(p) {
   const posix = String(p).replace(/\\/g, '/');
   const encoded = encodeURI(posix).replace(/#/g, '%23').replace(/\?/g, '%3F');
-  return 'vscode://file/' + encoded + '?windowId=_blank';
+  return 'vscode://file/' + encoded;
+}
+
+// Only an absolute path gets a link: "C:\…", "C:/…" or "/…". A relative path
+// has no base the editor would agree on, so it stays text to copy.
+function isAbsolutePath(p) {
+  return /^(?:[A-Za-z]:[\\/]|\/)/.test(String(p || ''));
+}
+
+// The path to put in the link. Sessions sometimes add a pointer after a file
+// name ("…\drafts.md (section C)"); the link drops that trailing note, the
+// text on screen keeps it. Only a note right after a file extension is
+// dropped: "project (copy)" and "report (final)" are real names and stay
+// whole. Known cost: a folder named like "proj.v2 (copy)" loses " (copy)".
+function linkablePath(p) {
+  const s = String(p || '').trim();
+  const m = s.match(/^(.*\.[A-Za-z0-9]{1,8})\s+\([^()]*\)$/);
+  return m ? m[1] : s;
 }
 
 // Only one menu at a time, on document.body so the 3s board re-render (which
@@ -3007,6 +3770,7 @@ const TABS = [
   { view: 'board', tab: 'tabBoard', panel: 'boardView' },
   { view: 'projects', tab: 'tabProjects', panel: 'projectsSection' },
   { view: 'archive', tab: 'tabArchive', panel: 'archiveSection' },
+  { view: 'issues', tab: 'tabIssues', panel: 'issuesSection' },
 ];
 
 function setView(which) {
@@ -3042,6 +3806,15 @@ function setView(which) {
 
   if (next === 'projects') refreshProjectRows();
   if (next === 'archive') refreshArchive();
+  if (next === 'issues') {
+    // Sync the filter controls to the remembered values here, because the
+    // wiring ran before loadPrefs(). The status select is synced when its
+    // options arrive (renderIssueStatusFilter).
+    document.getElementById('issueKind').value = state.issueKind;
+    document.getElementById('issueBounty').value = state.issueBounty;
+    document.getElementById('issueSort').value = state.issueSort;
+    refreshIssues();
+  }
 }
 
 // The count beside each tab label. Board is the number of cards actually
@@ -3056,6 +3829,7 @@ function renderTabCounts(boardVisible) {
   put('tabCountBoard', boardVisible);
   put('tabCountProjects', state.counts ? state.counts.projects : null);
   put('tabCountArchive', state.counts ? state.counts.archive : null);
+  put('tabCountIssues', state.counts && state.counts.issues != null ? state.counts.issues : null);
 }
 
 TABS.forEach((t) => {

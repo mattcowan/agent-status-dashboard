@@ -100,6 +100,11 @@ header.topbar {
    is centre-aligned flex and an underline would have nothing to sit on. */
 .tabs {
   display: inline-flex;
+  /* Four tabs since issue #48 (Issues). At 360px they no longer fit on one
+     line, and a row that does not wrap made the whole page scroll sideways
+     on every view. */
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 2px;
   padding: 3px;
   background: var(--panel-2);
@@ -1076,6 +1081,116 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
 .archive-view { padding: 20px; }
 .archive-view h2 { font-size: 15px; margin: 0 0 12px; }
 .archive-list { display: flex; flex-direction: column; gap: 10px; max-width: 900px; }
+
+/* ---------- issues view (issue #48) ---------- */
+
+.issues-view { padding: 20px; }
+.issues-intro { margin: -4px 0 12px; max-width: 900px; }
+.issue-list { display: flex; flex-direction: column; gap: 10px; max-width: 1000px; }
+
+.issue {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--working);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.issue.issue-security { border-left-color: var(--danger-text); }
+.issue.issue-bug { border-left-color: var(--flag-text); }
+.issue.is-done { opacity: .78; }
+.issue > summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  /* display:flex takes the native disclosure triangle away in Chromium (the
+     summary is no longer a list item), so draw one that turns when open. */
+  list-style: none;
+}
+.issue > summary::-webkit-details-marker { display: none; }
+.issue > summary::before {
+  content: "▸";
+  color: var(--muted-2);
+  transition: transform .1s linear;
+}
+.issue[open] > summary::before { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) {
+  .issue > summary::before { transition: none; }
+}
+.issue > summary:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 2px; border-radius: var(--radius); }
+.issue-kind {
+  font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--accent-plain);
+}
+.issue-security .issue-kind { color: var(--danger-text); }
+.issue-bug .issue-kind { color: var(--flag-text); }
+.issue-title { font-weight: 600; flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.issue-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.issue-age { font-size: 12px; color: var(--muted-2); }
+
+.badge.issue-status { color: var(--text); }
+.badge.st-fix-ready, .badge.st-drafted { color: var(--warn-text); border-color: rgba(217,138,0,.4); background: rgba(245,166,35,.12); }
+.badge.st-verified { color: var(--accent-plain); border-color: rgba(76,141,255,.35); background: rgba(76,141,255,.10); }
+.badge.sev-critical, .badge.sev-high { color: var(--danger-text); border-color: rgba(231,76,60,.45); background: rgba(231,76,60,.10); }
+.badge.sev-medium { color: var(--warn-text); border-color: rgba(217,138,0,.4); }
+/* The badge text says the level and the bounty state, so color only repeats
+   it. Text tokens, which pass 4.5:1 on the panel in both themes. */
+.badge.bounty-eligible { color: var(--cmd-text); border-color: currentColor; font-weight: 600; }
+.badge.bounty-maybe { color: var(--cmd-text); }
+
+.issue-body { padding: 4px 14px 14px; border-top: 1px solid var(--border); }
+.issue-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+/* A link that looks like the small buttons beside it: it navigates, so it is
+   an <a>, but it sits in a row of actions and should read as one of them. */
+a.btn-link {
+  display: inline-flex; align-items: center;
+  padding: 4px 9px; font-size: 12px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--panel-2);
+  color: var(--accent-plain); text-decoration: none;
+}
+a.btn-link:hover { border-color: var(--accent-plain); }
+a.btn-link:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 1px; }
+button.danger-ghost { color: var(--danger-text); }
+
+.issue-status-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+.issue-status-form label { font-size: 12.5px; color: var(--muted); }
+
+.issue-fields {
+  display: grid; grid-template-columns: minmax(120px, 180px) 1fr;
+  gap: 6px 14px; margin: 10px 0 0; font-size: 13px;
+}
+.issue-fields dt { color: var(--muted); font-weight: 550; }
+.issue-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.issue-text { white-space: pre-wrap; }
+.issue-text a, .issue-fields a { color: var(--accent-plain); }
+.issue-path code { font-size: 12px; overflow-wrap: anywhere; }
+.issue-draft { margin: 6px 0; }
+.issue-draft > summary { cursor: pointer; color: var(--accent-plain); font-size: 12.5px; }
+.issue-draft > summary:focus-visible, .issue-history > summary:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 2px; }
+.issue-draft .issue-text, .issue-prompt {
+  margin: 6px 0 0; padding: 8px 10px;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.issue-history { margin: 12px 0 0; font-size: 12.5px; color: var(--muted); }
+.issue-history > summary { cursor: pointer; }
+.issue-history ol { margin: 6px 0 0; padding-left: 20px; }
+.issue-when { color: var(--muted-2); }
+.issue-by { color: var(--text); }
+
+/* The Status filter's options carry both kinds' labels ("Issue drafted, not
+   filed / Report drafted, not sent"), which sizes a native <select> wider
+   than a phone. Let it shrink to its row. */
+.issues-head .control { max-width: 100%; min-width: 0; }
+.issues-head select { max-width: 100%; min-width: 0; }
+
+@media (max-width: 720px) {
+  .issue-fields { grid-template-columns: 1fr; }
+  .issue-fields dd { margin-bottom: 6px; }
+}
+@media (max-width: 480px) {
+  .tab { padding: 6px 9px; }
+}
 
 .empty-state { padding: 60px 20px; text-align: center; color: var(--muted-2); }
 .empty-state .big { font-size: 15px; color: var(--muted); margin-bottom: 6px; }

@@ -122,8 +122,26 @@ lib/hibearnate.js    the busy lease that tells Hibearnate (a Windows tray
                      a deleted "Merging" re-created later would otherwise
                      come back watched (or with its old window). Done never
                      counts, whatever is stored.
+lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
+                     security reports sessions find. Its OWN store and file
+                     (data/issues.json), deliberately not part of lib/store.js:
+                     the board is rewritten on every prompt, this file a few
+                     times a day, and a bug here must never cost the board.
+                     Same debounced atomic save, same "backed up, not lost"
+                     load, field-by-field revalidation on load like
+                     project-meta's loadEntry. The status table per kind lives
+                     here only and travels to the browser in GET /api/issues.
+                     Two invariants: every href the tab renders is http(s)
+                     (validated URLs, or GitHub URLs built from a REPO_SHAPE-
+                     checked owner/repo with every other part encoded), and a
+                     security item gets NO public link builder (no new-issue,
+                     no compare page) — see the security branch of
+                     issueActions() in public/app.js. The CLI has no delete;
+                     that is the user's,
+                     from the tab, the way Done is.
 bin/status.js        the one CLI: hook subcommands, Claude subcommands,
-                     ensure-server, session resolution
+                     `issue` (the Issues tab), ensure-server, session
+                     resolution
 public/index.html    markup for all three views (board/projects/archive)
 public/app.js        the entire front end. No framework, no build — and the
                      largest file in the repo, so it is worth grepping for the
@@ -287,10 +305,12 @@ One file, no framework, no build. Conventions in force:
 ### The write gate
 
 `lib/origin.js` decides it, `server.js` applies it **once** at the top of
-`handleApi()`. Reads are open; every other method needs a trusted `Origin`
-(exact match against this server's own two origins, or absent — which is how
-the non-browser CLI gets through) *and* a loopback `Host` (which is what
-defeats DNS rebinding).
+`handleApi()`. A GET needs a loopback `Host` only (no CORS headers, so another
+origin cannot read a response, but a DNS-rebinding page can, and
+`/api/issues` holds unreported security details). Every other method needs a
+trusted `Origin` (exact match against this server's own two origins, or
+absent — which is how the non-browser CLI gets through) *and* a loopback
+`Host` (which is what defeats DNS rebinding).
 
 The single check point is the design: it started life guarding only
 `open-folder`, and `DELETE /api/cards/:id` sat unprotected because a

@@ -36,6 +36,12 @@
               aria-controls="archiveSection" aria-selected="false" tabindex="-1">
         Archive <span class="tab-count" id="tabCountArchive"></span>
       </button>
+      <!-- Issue #48. Its count is OPEN items only (not merged, closed or
+           disclosed), so it reads as "things still to do". -->
+      <button type="button" class="tab" role="tab" id="tabIssues"
+              aria-controls="issuesSection" aria-selected="false" tabindex="-1">
+        Issues <span class="tab-count" id="tabCountIssues"></span>
+      </button>
     </div>
 
     <button type="button" class="ghost small" id="archiveDone">Dump done → archive</button>
@@ -196,6 +202,70 @@
       <h2>Archived (done) sessions</h2>
       <div class="archive-list" id="archiveList"></div>
     </section>
+
+    <!-- Issue #48: bugs, upstream bugs and security reports that sessions found.
+         The filters live in the panel, not in the topbar toolbar, because they
+         filter nothing else. The list is rebuilt by renderIssues(), which
+         skips the rebuild when nothing it would draw has changed, so an open
+         item and the control in use survive a background refresh. -->
+    <section id="issuesSection" class="issues-view hidden" role="tabpanel" aria-labelledby="tabIssues" tabindex="0">
+      <div class="projects-head issues-head">
+        <h2>Bugs, upstream bugs and security reports</h2>
+        <span class="control">
+          <label for="issueKind">Kind</label>
+          <select id="issueKind">
+            <option value="">All kinds</option>
+            <option value="bug">Bugs</option>
+            <option value="upstream">Upstream bugs</option>
+            <option value="security">Security reports</option>
+          </select>
+        </span>
+        <span class="control">
+          <label for="issueStatus">Status</label>
+          <select id="issueStatus">
+            <option value="open">Open</option>
+            <option value="">Any status</option>
+          </select>
+        </span>
+        <!-- The repo, or the plugin slug when an item has no repo. Options are
+             built from the items (renderIssueProjectFilter). -->
+        <span class="control">
+          <label for="issueProject">Project</label>
+          <select id="issueProject">
+            <option value="">All projects</option>
+          </select>
+        </span>
+        <span class="control">
+          <label for="issueBounty">Bug bounty</label>
+          <select id="issueBounty">
+            <option value="">Any</option>
+            <option value="eligible">Eligible</option>
+            <option value="maybe">Maybe, check the rules</option>
+            <option value="ineligible">Not eligible</option>
+            <option value="none">Not assessed</option>
+          </select>
+        </span>
+        <span class="control">
+          <label for="issueSort">Sort</label>
+          <select id="issueSort">
+            <option value="updated">Last change</option>
+            <option value="severity">Severity</option>
+            <option value="bounty">Bug bounty, then severity</option>
+          </select>
+        </span>
+        <span class="control projects-search">
+          <label for="issueSearch">Search</label>
+          <input type="search" id="issueSearch" placeholder="Title, repo, product or id"
+                 autocomplete="off" spellcheck="false">
+        </span>
+        <p class="projects-sub" id="issuesSub" role="status" aria-live="polite"></p>
+        <!-- The result of a copy, a status save or a delete. Separate from the
+             count above, so neither message replaces the other. -->
+        <p class="projects-sub" id="issueNote" role="status" aria-live="polite"></p>
+      </div>
+      <p class="pe-hint issues-intro">Sessions add items with <code>status.js issue add --file item.json</code>. The links open GitHub pages for you to check and submit. The dashboard posts nothing.</p>
+      <div class="issue-list" id="issueList"></div>
+    </section>
   </main>
 
   <!-- The Projects view's edit dialog. A native modal <dialog>: showModal()
@@ -255,6 +325,92 @@
       <div class="pe-actions">
         <button type="button" id="projectEditCancel">Cancel</button>
         <button type="submit" class="primary" id="projectEditSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Issue #48: edit one tracked item. The fields a person changes by hand —
+       the rest (evidence, drafts, steps) comes from the session that found
+       the item, through the CLI. Same native modal <dialog> pattern as the
+       project editor. -->
+  <dialog id="issueEditDialog" class="project-edit" aria-labelledby="issueEditTitle">
+    <form id="issueEditForm" method="dialog" novalidate>
+      <h2 id="issueEditTitle">Edit item</h2>
+      <p class="pe-path" id="issueEditId"></p>
+
+      <div class="pe-field">
+        <label for="issueEditName">Title</label>
+        <input type="text" id="issueEditName" maxlength="200" autocomplete="off">
+      </div>
+      <div class="pe-field">
+        <label for="issueEditStatus">Status</label>
+        <select id="issueEditStatus"></select>
+      </div>
+      <div class="pe-field">
+        <label for="issueEditRepo">Repository</label>
+        <input type="text" id="issueEditRepo" maxlength="200" autocomplete="off" spellcheck="false"
+               aria-describedby="issueEditRepoHint">
+        <p class="pe-hint" id="issueEditRepoHint">A GitHub owner/repo, such as WordPress/gutenberg. The issue and pull request links use it.</p>
+      </div>
+      <div class="pe-field">
+        <label for="issueEditSlug">Plugin, theme or package slug</label>
+        <input type="text" id="issueEditSlug" maxlength="120" autocomplete="off" spellcheck="false"
+               aria-describedby="issueEditSlugHint">
+        <p class="pe-hint" id="issueEditSlugHint">Such as searchwp or @wordpress/components. The Project filter uses it when there is no repository.</p>
+      </div>
+      <div class="pe-field">
+        <label for="issueEditSeverityLevel">Severity</label>
+        <select id="issueEditSeverityLevel" aria-describedby="issueEditSeverityHint"></select>
+        <p class="pe-hint" id="issueEditSeverityHint"></p>
+      </div>
+      <div class="pe-field">
+        <label for="issueEditBounty">Bug bounty</label>
+        <select id="issueEditBounty">
+          <option value="">Not assessed</option>
+          <option value="eligible">Eligible</option>
+          <option value="maybe">Maybe, check the rules</option>
+          <option value="ineligible">Not eligible</option>
+        </select>
+      </div>
+      <div class="pe-field">
+        <label for="issueEditBountyProgram">Bounty program</label>
+        <input type="text" id="issueEditBountyProgram" maxlength="200" autocomplete="off">
+      </div>
+      <div class="pe-field">
+        <label for="issueEditBountyUrl">Bounty program link</label>
+        <input type="text" id="issueEditBountyUrl" inputmode="url" maxlength="500" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="pe-field">
+        <label for="issueEditIssueUrl">Issue link</label>
+        <input type="text" id="issueEditIssueUrl" inputmode="url" maxlength="500" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="pe-field">
+        <label for="issueEditPrUrl">Pull request link</label>
+        <input type="text" id="issueEditPrUrl" inputmode="url" maxlength="500" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="pe-field">
+        <label for="issueEditAdvisoryUrl">Report or advisory link</label>
+        <input type="text" id="issueEditAdvisoryUrl" inputmode="url" maxlength="500" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="pe-field">
+        <label for="issueEditNotes">Notes</label>
+        <textarea id="issueEditNotes" rows="3"></textarea>
+      </div>
+      <div class="pe-field">
+        <label for="issueEditPrompt">Starter prompt</label>
+        <textarea id="issueEditPrompt" rows="6" aria-describedby="issueEditPromptHint"></textarea>
+        <p class="pe-hint" id="issueEditPromptHint">Paste this into a new session to build the fix. <code>status.js issue prompt &lt;id&gt;</code> prints it.</p>
+      </div>
+      <div class="pe-field">
+        <label for="issueEditNote">Note for the history</label>
+        <input type="text" id="issueEditNote" maxlength="400" autocomplete="off">
+      </div>
+
+      <p class="pe-error" id="issueEditError" role="alert"></p>
+
+      <div class="pe-actions">
+        <button type="button" id="issueEditCancel">Cancel</button>
+        <button type="submit" class="primary" id="issueEditSave">Save</button>
       </div>
     </form>
   </dialog>

@@ -154,6 +154,20 @@ exits 0, so Claude does not treat it as an error.
 - The ended badge's tooltip says who ended the session: the `SessionEnd` hook,
   or the session itself.
 
+**`issue`** adds and changes items on the **Issues** tab: bugs, upstream bugs
+and security reports. See [The Issues view](#the-issues-view).
+
+```sh
+node bin/status.js issue add --file item.json      # one item, or a JSON array
+node bin/status.js issue set gb-combobox-enter --status pr-open --pr-url "https://…"
+node bin/status.js issue list [--kind bug|upstream|security] [--json]
+node bin/status.js issue list --sort severity      # or bounty; the default is updated
+node bin/status.js issue list --project searchwp --bounty eligible
+node bin/status.js issue show gb-combobox-enter    # the item as JSON
+node bin/status.js issue prompt gb-combobox-enter  # the starter prompt only
+node bin/status.js issue statuses                  # the status keys per kind
+```
+
 **Session resolution** (so Claude rarely needs to know its id): `--session <id>`
 → the `CLAUDE_CODE_SESSION_ID` env var Claude Code exposes to Bash → the
 most-recently-active non-done card whose project equals the current working
@@ -540,22 +554,25 @@ goes to the top of its new column, or to the bottom with oldest first. Under
 **Started** and **Session ended** the dates do not change, so the card takes
 the place its own date gives it.
 
-## Views: Board, Projects, Archive
+## Views: Board, Projects, Archive, Issues
 
-The three views are tabs in the header, not three panels that hide each other.
+The four views are tabs in the header, not four panels that hide each other.
 It is a real `role="tablist"`, so it behaves the way a tab set is supposed to:
 
 - **Arrow keys** move between tabs and wrap; **Home** and **End** jump to the
   first and last. Activation follows focus, so arrowing to a tab opens it.
 - **Tab** leaves the group in one press. Only the selected tab is in the page's
   tab order (a roving `tabindex`), so the tablist is one stop rather than three.
-- A screen reader announces "Projects, tab, 2 of 3" and ties each panel to the
+- A screen reader announces "Projects, tab, 2 of 4" and ties each panel to the
   tab that owns it (`aria-controls` and `aria-labelledby`). `aria-selected` says
   which view you are in, so the answer does not depend on seeing a colour.
 - Each tab carries a count. **Board** is the number of cards actually rendered —
   after *Show done* and both filters — while **Projects** and **Archive** are
   whole-store totals that ride along on the board fetch, so neither view has to
-  be open for its count to stay current.
+  be open for its count to stay current. **Issues** counts the open items only:
+  it leaves out items that are merged, closed or disclosed.
+- When the tabs do not fit on one line, they wrap to a second line, so the
+  page does not scroll sideways.
 
 The header is two rows. The top row holds the tabs and the controls that mean
 the same thing everywhere: **Dump done → archive**, **Notify** and the refresh
@@ -665,6 +682,100 @@ already on the board and in the archive. The stored cards do not change, so
 clearing an edit restores what each card showed before. The edits are kept in
 `data/projects.json`.
 
+## The Issues view
+
+The **Issues** tab tracks three kinds of item that sessions find while they
+work:
+
+- **Bugs**: a bug in a project that you work in, such as a plugin you
+  contribute to, that is not reported there yet.
+- **Upstream bugs**: a bug in a project that another team owns, such as
+  Gutenberg or WordPress core.
+- **Security reports**: a vulnerability in a plugin, a theme or other code,
+  before and after it is reported.
+
+Sessions add the items. You change the status, the links and the notes. The
+dashboard never posts to GitHub or sends a report. Its links open a page for
+you to check and submit.
+
+### Add an item from a session
+
+A session writes the item to a JSON file, then runs:
+
+```sh
+node bin/status.js issue add --file item.json --by "my-plugin session"
+```
+
+The file holds one object or an array of objects. `kind` and `title` are
+necessary. All other fields are optional. Use a JSON file for long text,
+because shell quoting changes line breaks and quotes. Keys can be camelCase
+(`foundIn`) or snake_case (`found_in`).
+
+| Field | What it holds |
+|-|-|
+| `id` | A short name, such as `gb-combobox-enter`. Lower-case letters, digits and hyphens. If you do not give one, the title makes one. |
+| `kind` | `bug`, `upstream` or `security`. A bug and an upstream bug have the same statuses. |
+| `title`, `status` | The status must be one of the kind's statuses (`issue statuses`). The default is `found`. |
+| `repo` | A GitHub `owner/repo`. The issue and pull request links use it. |
+| `slug` | The plugin, theme or package slug, such as `searchwp` or `@wordpress/components`. The **Project** filter uses it when there is no `repo`. |
+| `severityLevel` | `critical`, `high`, `medium`, `low` or `info`. The **Severity** sort uses it. If it is not set, the level comes from `severity`: the most severe level word before any `(`, or a CVSS score. |
+| `bounty` | Bug bounty eligibility: `eligible`, `maybe` (check the program rules) or `ineligible`. Not set means "not assessed". |
+| `bountyProgram`, `bountyUrl`, `bountyNotes` | The program, the link to its rules, and why the item is or is not eligible. |
+| `repoUrl`, `channelUrl`, `issueUrl`, `prUrl`, `advisoryUrl` | Links. Each must start with `http://` or `https://` and must not hold a user name or token. |
+| `product`, `foundIn`, `versions`, `severity`, `class`, `auth`, `cve`, `trackingId`, `fixedIn` | One-line facts. |
+| `reportedAt`, `deadline` | Dates, such as `2026-12-02`. |
+| `summary`, `impact`, `steps`, `expected`, `actual`, `evidence`, `verification`, `search`, `fix`, `workaround`, `localMitigation`, `channel`, `poc`, `notes` | Text. Line breaks are kept, and links in the text can be selected. |
+| `draftPath`, `localRepo` | Local paths. An absolute path is a link that opens the file, or the folder, in VS Code. Each has a copy button. |
+| `issueDraft` | `{ title, body, template }`. `template` is the name of a GitHub issue form, such as `Bug_report.yml`. |
+| `prDraft` | `{ title, body, base, branch, head }`. `head` is the fork owner when the branch is on a fork. |
+| `starterPrompt` | The prompt to paste into a new session that builds the fix. |
+
+A bad field stops the add, and the error names the field. With an array, the
+other items are still added.
+
+`issue set <id>` changes an item. Only the fields you send change. An empty
+value clears a field. `--note "…"` adds a line to the item's history. Every
+status change goes into the history too, with who made it. When the command
+runs outside a Claude Code session and has no `--by`, the history says `cli`.
+
+There is no `issue delete`. Only you can delete an item, from the tab.
+
+### What the tab shows
+
+Each item is one row. Select the row to open it. The row shows the kind, the
+title, the status, the severity level, the bug bounty state and the
+repository. An open item shows:
+
+- **Actions.** For a bug or an upstream bug:
+  - **New issue on GitHub** opens GitHub's new-issue page with the title, and
+    the text when it fits in the link.
+  - With an issue form (`template`), GitHub fills in only the title, so you
+    copy the text with **Copy issue text**.
+  - **Open pull request page** opens the compare page for the fix branch, when
+    `prDraft` has `base` and `branch`. The branch must be pushed first.
+  - For a security report: **Open reporting channel**, **Private advisory
+    form** (on GitHub, only when the repository accepts private reports) and
+    **Copy report text**. A security report never gets a link that puts its
+    text in a public issue or pull request.
+- **Open draft in VS Code**, when `draftPath` is an absolute path. The
+  browser can ask you to allow the `vscode:` link the first time.
+- **Copy starter prompt**, **Edit** and **Delete**.
+- **Status** and **Save status**.
+- All the fields that are set, and the history.
+
+The copied issue and report text leaves out where the bug was found, local
+paths and local workarounds. Read the text before you paste it.
+
+The **Kind**, **Status**, **Project**, **Bug bounty** and **Search** controls
+filter the list. **Project** lists each repository, or each slug when an item
+has no repository. **Status** starts at **Open**. **Sort** puts the list in
+order of the last change, of severity (most severe first), or of bug bounty
+(eligible first, then severity). Your choices are remembered, except Search.
+
+The items are in `data/issues.json`, which is not committed. Security items
+can hold details of vulnerabilities that are not yet reported. Keep them out
+of screenshots and issues.
+
 ## Hibearnate: keep a Windows laptop awake
 
 [Hibearnate](https://github.com/mattcowan/hibearnate) is a Windows tray app. In its Auto mode, it keeps the laptop awake while work runs. The dashboard tells Hibearnate when a session is busy.
@@ -751,11 +862,12 @@ lib/origin.js        the Origin + Host gate on every write
 lib/project-meta.js  checks for the edit dialog (name, links, keywords, note)
 lib/pending-ends.js  SessionEnd markers written when the server cannot take the end
 lib/hibearnate.js    the busy report for Hibearnate (Windows only)
+lib/issues.js        the Issues tab: field checks and data/issues.json
 bin/status.js        the one CLI (hooks + Claude subcommands + ensure-server)
 public/              index.html, app.js, styles.css  (self-contained UI)
 examples/            hook config, CLAUDE.md block, /post-status command (setup)
 data/                board.json, archive.json, settings.json, usage.json,
-                     projects.json, skip-prompts.json, skipped-sessions/,
+                     projects.json, issues.json, skip-prompts.json, skipped-sessions/,
                      pending-ends/,
                      server.port/pid/log  (runtime, gitignored)
 ```

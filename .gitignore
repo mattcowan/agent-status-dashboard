@@ -3,6 +3,9 @@
 # project. May contain proprietary/client info. NEVER commit this.
 /data/
 
+# Private working notes (research, drafts, reference documents). Never commit.
+/private/
+
 # Dependencies
 node_modules/
 
