@@ -45,9 +45,11 @@ its project folder, git remote and branch, the model that did the work, and a
 | **SessionEnd** hook | Marks the session **ended** (live-dot turns grey). If the server is not running or returns an error, the hook leaves a marker file. The server applies the marker when it next starts. |
 | You, in the UI | **Mark done**, **Archive**, **Restore**, or **Delete**. Select several cards to mark them done, mark them ended, archive them, or move them (see [Selecting cards](#selecting-cards)). |
 
-The **⚙ auto-captured** badge is the tell: it means the Stop backstop moved the
-card because Claude didn't declare an outcome — as opposed to a deliberate
-*Ready for Review*.
+The **⚙ auto-captured** badge is the tell: it means the Stop backstop wrote
+"where it left off" because Claude didn't declare an outcome. On a card that
+was in *Working*, the backstop also moved it to *Needs Input*, unless the
+session had ended. On a card in
+*Ready for Review* or your own column, the card did not move.
 
 ---
 

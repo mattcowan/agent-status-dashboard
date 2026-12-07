@@ -2518,7 +2518,7 @@ function cardNode(card, inArchive) {
   if (!inArchive && card.turnAt && card.column !== 'working' && card.column !== 'done' &&
       sessionState(card) === 'live') {
     const b = badge('turn', ['⟳ working on a reply']);
-    b.setAttribute('title', 'Claude is working on your reply in this session. The card stays in this column. When the turn ends, the card records where it left off.');
+    b.setAttribute('title', 'Claude is working on your reply in this session. The card stays in this column. If the turn ends with no status change, the card records where it left off, when the transcript has the text.');
     badges.appendChild(b);
   }
   // This session ran bookkeeping commands (/git-commit-message) before its

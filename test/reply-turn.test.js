@@ -120,6 +120,34 @@ test('a skip-listed prompt after an interrupted turn ends the leftover flag', ()
   assert.strictEqual(s.board.cards.s1.leftOff.text, 'old answer');
 });
 
+test('a rejected command name still saves the turn it ended', () => {
+  const s = fixture([card()]);
+  let saves = 0;
+  s._scheduleSave = () => { saves++; };
+  prompt(s);
+  saves = 0;
+  assert.strictEqual(s.noteSkipCommand('s1', '../not a command'), null);
+  assert.strictEqual(s.board.cards.s1.turnAt, null);
+  assert.strictEqual(saves, 1);
+  // No turn to end: a rejected name writes nothing, as before.
+  assert.strictEqual(s.noteSkipCommand('s1', '../not a command'), null);
+  assert.strictEqual(saves, 1);
+});
+
+test('a Stop the server marks as skipped records nothing, even with a turn on disk', () => {
+  // The skip-listed prompt's report was lost (server down), so the turn of an
+  // interrupted reply is still set when this Stop arrives.
+  const s = fixture([card({ turnAt: '2026-10-01T10:00:00.000Z' })]);
+  s.applyStopBackstop('s1', 'feat: a commit message', { skipped: true });
+  const c = s.board.cards.s1;
+  assert.strictEqual(c.leftOff.text, 'old answer');
+  assert.strictEqual(c.turnAt, null);
+  // Working keeps the old backstop: skipped does not change it.
+  const w = fixture([card({ column: 'working' })]);
+  w.applyStopBackstop('s1', 'text', { skipped: true });
+  assert.strictEqual(w.board.cards.s1.column, 'needs_input');
+});
+
 test('a reply to an archived session never stamps the archived record', () => {
   const s = fixture([]);
   s.archive.cards.s1 = card({ column: 'done', archivedAt: '2026-10-02T00:00:00.000Z', archivedFrom: 'task_completed' });
