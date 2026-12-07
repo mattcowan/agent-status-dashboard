@@ -2505,6 +2505,22 @@ function cardNode(card, inArchive) {
   }
   if (card.model) badges.appendChild(badge('model', [prettyModel(card.model)]));
   if (card.autoMoved || (card.leftOff && card.leftOff.auto)) badges.appendChild(badge('auto', ['⚙ auto-captured']));
+  // The user replied to a card outside Working and Claude is on it (issue
+  // #52). The card stays where it is on purpose (a Ready for Review card that
+  // only got a question must not move, and a custom column is the user's
+  // placement), so without this the board shows a finished card while work
+  // runs. The server clears turnAt at Stop and on any column change. A turn
+  // whose Stop never came (a crash) is hidden once the session goes idle,
+  // the same clock the live badge uses, so it cannot claim work forever.
+  // Done is left out: the server still stamps the flag there, but Done is the
+  // user's column, the lease never counts it busy, and the backstop never
+  // writes it, so a badge would be the only thing on the card saying "working".
+  if (!inArchive && card.turnAt && card.column !== 'working' && card.column !== 'done' &&
+      sessionState(card) === 'live') {
+    const b = badge('turn', ['⟳ working on a reply']);
+    b.setAttribute('title', 'Claude is working on your reply in this session. The card stays in this column. If the turn ends with no status change, the card records where it left off, when the transcript has the text.');
+    badges.appendChild(b);
+  }
   // This session ran bookkeeping commands (/git-commit-message) before its
   // first real prompt, so it was deliberately kept off the board until now —
   // say so, otherwise "started 2m ago" quietly misstates the session's age.

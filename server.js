@@ -305,7 +305,13 @@ async function handleApi(req, res, pathname, query) {
     // 'working', but a switched model should still be captured everywhere).
     if (body.model) store.setModel(body.session, body.model);
     store.setSessionMeta(body.session, body);
-    const card = store.applyStopBackstop(body.session, body.leftOff || '');
+    // A pending skip marker means the turn that just ended was a skip-listed
+    // prompt (/git-commit-message): the backstop then treats it as no turn, so
+    // a commit message is never recorded as where a Ready for Review or
+    // custom-column card left off (issue #52; see applyStopBackstop). The same
+    // marker check guards card creation on POST /api/cards above.
+    const card = store.applyStopBackstop(body.session, body.leftOff || '',
+      { skipped: skipPrompts.hasPendingSkip(body.session) });
     usage.maybeRefresh();
     return sendJson(res, 200, { card });
   }

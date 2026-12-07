@@ -603,6 +603,11 @@ a.badge.repo, a.badge.link {
 a.badge.repo:hover, a.badge.link:hover { border-color: var(--accent-plain); background: var(--panel-2); }
 .badge.model { color: var(--accent-plain); border-color: rgba(76,141,255,.35); background: rgba(76,141,255,.10); }
 .badge.auto { color: var(--warn-text); border-color: rgba(217,138,0,.4); background: rgba(245,166,35,.12); }
+/* A turn is running on a card outside Working (issue #52). Working's blue, so
+   it reads as "in progress" without the card moving. Only the border and tint
+   are blue; the text keeps the .badge color (--muted), like the other neutral
+   badges. */
+.badge.turn { border-color: var(--working); background: rgba(76,141,255,.14); }
 /* Session was kept off the board for its first turns (skip-listed commands) */
 .badge.skipped { color: var(--flag-text); border-color: rgba(160,107,255,.4); background: rgba(160,107,255,.12); }
 /* Bookkeeping slash commands (/git-review, /git-commit-message) a session ran.

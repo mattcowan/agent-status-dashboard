@@ -256,6 +256,13 @@ async function hookUserPrompt() {
       // Non-null only when earlier turns in this session were skipped. The
       // server ignores it unless this POST is the one that mints the card, so
       // a mid-session /git-commit-message never flags an established card.
+      //
+      // takeRecord() also DELETES the marker, and that must happen here, on
+      // every real prompt, before this POST: the Stop route (server.js,
+      // /api/hook/stop) reads a marker that is still there as "the last prompt
+      // was skip-listed" and then records nothing for a Ready for Review or
+      // custom-column card (issue #52). Move or drop this call and a real
+      // reply after any /git-commit-message loses its "where it left off".
       skippedBefore: skipPrompts.takeRecord(session),
     });
   }
