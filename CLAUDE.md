@@ -100,8 +100,15 @@ lib/hibearnate.js    the busy lease that tells Hibearnate (a Windows tray
                      the file open with FileShare.Read while it reads it.
                      The busy test is a card in a WATCHED column, not
                      archived, not ended, active within that column's
-                     window (issue #42). The watched columns and windows
-                     are settings (settings.hibearnate.columns, default
+                     window (issue #42). A card IN A TURN (card.turnAt,
+                     issue #52: stamped by the user's prompt, cleared by
+                     Stop, by any column change and by archiving) also
+                     counts, under Working's rule: only if Working is
+                     watched, with the longer of Working's window and its
+                     own column's. That is how a reply to a Ready for
+                     Review or custom-column card keeps the laptop awake
+                     without moving the card. The watched columns and
+                     windows are settings (settings.hibearnate.columns, default
                      ['working'], and .freshMinutes, default 6 h for a
                      column with no entry: together Hibearnate's old board
                      read, so the #36 cut-over changed nothing).

@@ -32,14 +32,15 @@ its project folder, git remote and branch, the model that did the work, and a
 | Trigger | What happens |
 |---|---|
 | **First prompt** (UserPromptSubmit hook) | Creates this session's card in **Working**, tagged with the folder. Only fires once you actually send a message, so opening an empty chat never makes a ticket. |
-| **Your reply** (UserPromptSubmit hook) on a card in *Needs Input* | Moves it back to **Working** (logged in its history); the Stop backstop returns it to *Needs Input* if the turn ends without an outcome. Ready for Review and your own columns are left alone. |
+| **Your reply** (UserPromptSubmit hook) on a card in *Needs Input* | Moves it back to **Working** (logged in its history); the Stop backstop returns it to *Needs Input* if the turn ends without an outcome. |
+| **Your reply** on a card in *Ready for Review* or your own column | The card stays in its column and shows **⟳ working on a reply** until the Stop hook runs or the card moves. Until then, it counts as **Working** for [Hibearnate](#hibearnate-keep-a-windows-laptop-awake). A card in *Done* does not change. |
 | **Every prompt / Stop** | Refreshes the card's session metadata from the transcript: the **auto-generated session title** (same as the VS Code tab title — shown italic as the headline until Claude sets one), the plan **slug**, the **git branch** (⎇ badge, linked on GitHub repos), and the transcript path. |
 | Claude runs `status.js set` | Sets the headline + description (stays **Working**). |
 | Claude runs `status.js note` | Appends a bullet as the task sprawls. |
 | Claude runs `status.js needs-input` | Deliberate hand-off → **Needs Input**. |
 | Claude runs `status.js done-for-review` | Claude thinks it's ready → **Ready for Review**. |
 | Claude runs `status.js end` | Marks the session **ended**, if you turned on **Let sessions mark themselves ended** in **⚙ Settings**. Off by default. The card stays in its column. |
-| **Stop** hook (backstop) | If Claude left the card in *Working*, captures "where it left off" from the transcript, moves it to **Needs Input**, and flags it **⚙ auto-captured**. If the session is already **ended**, the card stays in *Working*, because an ended session does not wait for you. |
+| **Stop** hook (backstop) | If Claude left the card in *Working*, captures "where it left off" from the transcript, moves it to **Needs Input**, and flags it **⚙ auto-captured**. If the session is already **ended**, the card stays in *Working*, because an ended session does not wait for you. If you replied to a card in *Ready for Review* or your own column, and no column change came after the reply, the hook captures "where it left off" and flags it **⚙ auto-captured**. The card stays in its column. |
 | **PostToolUse(Edit\|Write)** hook | Any file edited *outside* the project folder is listed on the card (⚠ external edits). |
 | **SessionEnd** hook | Marks the session **ended** (live-dot turns grey). If the server is not running or returns an error, the hook leaves a marker file. The server applies the marker when it next starts. |
 | You, in the UI | **Mark done**, **Archive**, **Restore**, or **Delete**. Select several cards to mark them done, mark them ended, archive them, or move them (see [Selecting cards](#selecting-cards)). |
@@ -788,6 +789,8 @@ A session is busy when its card has all of these properties:
 - The session did not end.
 - The card has activity in the activity window of its column. The default window is 6 hours.
 
+A card that shows **⟳ working on a reply** counts as a card in **Working**, if **Working** is watched. It uses the activity window of **Working**. If its own column is also watched, the longer window applies. A card in **Done** is never busy.
+
 To change the watched columns, see [Choose the watched columns](#choose-the-watched-columns).
 
 While one or more cards are busy, the server keeps a busy report in `%LOCALAPPDATA%\Hibearnate\leases\agent-dashboard-<port>.json`. For the default port, the file is `agent-dashboard-4787.json`. Each server changes only the report for its own port. Each report has a time limit of 3 minutes. The server renews the report every minute. When no card is busy, the server deletes the report. It also deletes the report when it stops. If the server crashes, the report ends by itself after 3 minutes.
@@ -816,7 +819,7 @@ Hibearnate can also change this setting from its tray menu. Both places change t
 - If you rename a column, it stays watched.
 - If you delete a column, it is removed from the setting, with its window. A new column with the same name is not watched until you tick it.
 
-No hook moves a card out of a custom column. If you watch a custom column, such as **Merging**, a card that you forget there keeps the laptop awake until its window ends. Give a custom column a short window, for example 1 hour. Hibearnate's own limit also stops Auto after 3 hours at a time.
+No hook moves a card out of a custom column. A reply makes the card busy only until the turn ends. If you watch a custom column, such as **Merging**, a card that you forget there keeps the laptop awake until its window ends. Give a custom column a short window, for example 1 hour. Hibearnate's own limit also stops Auto after 3 hours at a time.
 
 Programs can read and change the setting through the API. `GET /api/settings` returns the watched keys in `hibearnate.columns`, and the windows in `hibearnate.freshMinutes`. `POST /api/settings` with `{"hibearnate":{"columns":["working","merging"]}}` replaces the list and keeps the windows. Send the full list. Use the column keys from `GET /api/columns`, not the labels. The server removes keys that are not current columns, and the `done` key. The response shows the saved list. A value that is not a list of strings gives status 400.
 
