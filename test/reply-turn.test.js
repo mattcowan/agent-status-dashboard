@@ -111,6 +111,22 @@ test('only the reply starts a turn: CLI upserts and skip-listed prompts do not',
   }
 });
 
+test('a skip-listed prompt after an interrupted turn ends the leftover flag', () => {
+  const s = fixture([card()]);
+  prompt(s); // this turn is interrupted with Esc: no Stop arrives
+  s.noteSkipCommand('s1', 'git-commit-message');
+  assert.strictEqual(s.board.cards.s1.turnAt, null);
+  s.applyStopBackstop('s1', 'feat: a commit message');
+  assert.strictEqual(s.board.cards.s1.leftOff.text, 'old answer');
+});
+
+test('a reply to an archived session never stamps the archived record', () => {
+  const s = fixture([]);
+  s.archive.cards.s1 = card({ column: 'done', archivedAt: '2026-10-02T00:00:00.000Z', archivedFrom: 'task_completed' });
+  prompt(s);
+  assert.strictEqual(s.archive.cards.s1.turnAt, null);
+});
+
 test('Done is never written by the backstop, turn or not', () => {
   const s = fixture([card({ column: 'done' })]);
   prompt(s);

@@ -2512,7 +2512,11 @@ function cardNode(card, inArchive) {
   // runs. The server clears turnAt at Stop and on any column change. A turn
   // whose Stop never came (a crash) is hidden once the session goes idle,
   // the same clock the live badge uses, so it cannot claim work forever.
-  if (!inArchive && card.turnAt && card.column !== 'working' && sessionState(card) === 'live') {
+  // Done is left out: the server still stamps the flag there, but Done is the
+  // user's column, the lease never counts it busy, and the backstop never
+  // writes it, so a badge would be the only thing on the card saying "working".
+  if (!inArchive && card.turnAt && card.column !== 'working' && card.column !== 'done' &&
+      sessionState(card) === 'live') {
     const b = badge('turn', ['⟳ working on a reply']);
     b.setAttribute('title', 'Claude is working on your reply in this session. The card stays in this column. When the turn ends, the card records where it left off.');
     badges.appendChild(b);
