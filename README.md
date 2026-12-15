@@ -280,12 +280,13 @@ that happens, the card is created on the first real prompt and flagged:
 Without the flag, `createdAt` would quietly understate the session's real age.
 
 Mechanically: each skipped prompt writes a small marker under
-`data/skipped-sessions/<session-id>.json` (one file per session, so concurrent
-sessions can't race); the first non-skipped prompt consumes it and passes the
-count along on the card-creation POST. Markers for sessions that never came back
-are swept after 7 days. The flag is only applied when that POST is what *creates*
-the card — running `/git-commit-message` midway through an established session is
-routine and gets no *started late* badge. It does get a command tag, below.
+`data/skipped-sessions/<sha256 of the session id>.json` (one file per session,
+so concurrent sessions can't race); the first non-skipped prompt consumes it and
+passes the count along on the card-creation POST. Markers for sessions that
+never came back are swept after 7 days. The flag is only applied when that POST
+is what *creates* the card — running `/git-commit-message` midway through an
+established session is routine and gets no *started late* badge. It does get a
+command tag, below.
 
 ### Command tags — which sessions ran a skipped command
 
@@ -494,7 +495,9 @@ directory** in its tooltip. Clicking it opens a small menu with the path in full
 plus three actions:
 
 - **📂 Open in Explorer** — `POST /api/cards/:id/open-folder`. The server (same
-  machine) shells out to `explorer.exe` (`open` on macOS, `xdg-open` on Linux).
+  machine) shells out to `explorer.exe` (`open -R` on macOS, `xdg-open` on
+  Linux). On macOS, Finder shows the folder selected in its parent folder.
+  `open -R` never starts a program, also when the folder is an app bundle.
   A browser cannot navigate from an `http://` page to a `file://` URL, so this
   round trip is the only reliable way to open the real folder window.
 - **🧩 Open in VS Code** — a plain `vscode://file/…?windowId=_blank` link. Custom

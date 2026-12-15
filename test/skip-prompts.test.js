@@ -24,7 +24,19 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
 const skip = require('../lib/skip-prompts');
+
+// A fresh marker directory per test, so no test reads or writes the real
+// data/skipped-sessions of whichever checkout runs the suite.
+function tmpMarkerDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skip-markers-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
 
 test('DEFAULT_COMMANDS pins the shipped skip list', () => {
   assert.ok(
@@ -119,14 +131,83 @@ test('non-prompts and unknown commands are never skipped', () => {
 // lifecycle that check depends on: present after record(), gone after
 // takeRecord() — the same consume-on-real-prompt sequence hookUserPrompt()
 // relies on to distinguish "real prompt POST" from "bookkeeping CLI POST".
-test('hasPendingSkip reflects the record/takeRecord lifecycle', () => {
+test('hasPendingSkip reflects the record/takeRecord lifecycle', (t) => {
+  const dir = tmpMarkerDir(t);
   const sessionId = 'test-hasPendingSkip-' + process.pid;
-  assert.strictEqual(skip.hasPendingSkip(sessionId), false, 'no marker before any skip is recorded');
+  assert.strictEqual(skip.hasPendingSkip(sessionId, dir), false, 'no marker before any skip is recorded');
 
-  skip.record(sessionId, 'git-review');
-  assert.strictEqual(skip.hasPendingSkip(sessionId), true, 'marker present after a skip is recorded');
+  skip.record(sessionId, 'git-review', dir);
+  assert.strictEqual(skip.hasPendingSkip(sessionId, dir), true, 'marker present after a skip is recorded');
 
-  const rec = skip.takeRecord(sessionId);
+  const rec = skip.takeRecord(sessionId, dir);
   assert.ok(rec && rec.count === 1, 'takeRecord returns what was recorded');
-  assert.strictEqual(skip.hasPendingSkip(sessionId), false, 'marker consumed after takeRecord');
+  assert.strictEqual(skip.hasPendingSkip(sessionId, dir), false, 'marker consumed after takeRecord');
+});
+
+// The old name stripped every character outside [A-Za-z0-9._-], so "a:b" and
+// "ab" shared one file and one session could consume the other's flag.
+test('distinct session ids never share a marker file', (t) => {
+  const dir = tmpMarkerDir(t);
+  assert.notStrictEqual(skip.markerPath('a:b', dir), skip.markerPath('ab', dir));
+  assert.strictEqual(path.dirname(skip.markerPath('../../x', dir)), dir, 'the name holds no separator');
+  assert.strictEqual(skip.markerPath('', dir), null);
+  assert.strictEqual(skip.markerPath(null, dir), null);
+
+  skip.record('a:b', 'git-review', dir);
+  assert.strictEqual(skip.hasPendingSkip('ab', dir), false, 'a different id sees no marker');
+  assert.strictEqual(skip.takeRecord('ab', dir), null);
+  assert.strictEqual(skip.hasPendingSkip('a:b', dir), true, 'and the owner\'s marker is still there');
+});
+
+// A hook that ran before the upgrade left its marker under the old name. The
+// session's first real prompt after the upgrade must still see it.
+test('a marker under the old name is still read, then consumed', (t) => {
+  const dir = tmpMarkerDir(t);
+  const id = '0b7c2a3e-1111-4222-8333-944455556666';
+  const legacy = path.join(dir, id + '.json');
+  fs.writeFileSync(legacy, JSON.stringify({ count: 2, commands: ['git-review'], firstAt: '2026-12-10T00:00:00.000Z' }));
+
+  assert.strictEqual(skip.hasPendingSkip(id, dir), true);
+  const rec = skip.takeRecord(id, dir);
+  assert.deepStrictEqual(rec, { count: 2, commands: ['git-review'], firstAt: '2026-12-10T00:00:00.000Z' });
+  assert.strictEqual(fs.existsSync(legacy), false, 'consumed like a new marker');
+});
+
+test('a new skip folds an old-name marker into the hashed file', (t) => {
+  const dir = tmpMarkerDir(t);
+  const id = '0b7c2a3e-1111-4222-8333-944455556666';
+  const legacy = path.join(dir, id + '.json');
+  fs.writeFileSync(legacy, JSON.stringify({ count: 1, commands: ['git-review'], firstAt: '2026-12-10T00:00:00.000Z' }));
+
+  skip.record(id, 'git-commit-message', dir);
+  assert.strictEqual(fs.existsSync(legacy), false, 'one marker per session, not two');
+  assert.deepStrictEqual(skip.takeRecord(id, dir), {
+    count: 2, commands: ['git-review', 'git-commit-message'], firstAt: '2026-12-10T00:00:00.000Z',
+  });
+});
+
+// Both files can exist when an old hook and a new one ran in the same session.
+// The hashed file is the current count, so it wins, and the old file goes.
+test('with both markers present, a new skip keeps the hashed count and drops the old file', (t) => {
+  const dir = tmpMarkerDir(t);
+  const id = '0b7c2a3e-1111-4222-8333-944455556667';
+  const legacy = path.join(dir, id + '.json');
+  fs.writeFileSync(legacy, JSON.stringify({ count: 5, commands: ['insights'], firstAt: '2026-12-01T00:00:00.000Z' }));
+  fs.writeFileSync(skip.markerPath(id, dir), JSON.stringify({ count: 2, commands: ['git-review'], firstAt: '2026-12-10T00:00:00.000Z' }));
+
+  skip.record(id, 'git-commit-message', dir);
+  assert.strictEqual(fs.existsSync(legacy), false, 'the old file is dropped');
+  assert.deepStrictEqual(skip.takeRecord(id, dir), {
+    count: 3, commands: ['git-review', 'git-commit-message'], firstAt: '2026-12-10T00:00:00.000Z',
+  });
+});
+
+// The legacy fallback must not bring the collision back: an id that the old
+// stripping would have changed never looks under an old name.
+test('an id with stripped characters never reads an old-name marker', (t) => {
+  const dir = tmpMarkerDir(t);
+  fs.writeFileSync(path.join(dir, 'ab.json'), JSON.stringify({ count: 1, commands: [] }));
+  assert.strictEqual(skip.hasPendingSkip('a:b', dir), false);
+  assert.strictEqual(skip.takeRecord('a:b', dir), null);
+  assert.strictEqual(skip.hasPendingSkip('ab', dir), true, 'the old file still belongs to "ab"');
 });
