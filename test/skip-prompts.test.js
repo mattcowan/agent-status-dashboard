@@ -186,6 +186,22 @@ test('a new skip folds an old-name marker into the hashed file', (t) => {
   });
 });
 
+// Both files can exist when an old hook and a new one ran in the same session.
+// The hashed file is the current count, so it wins, and the old file goes.
+test('with both markers present, a new skip keeps the hashed count and drops the old file', (t) => {
+  const dir = tmpMarkerDir(t);
+  const id = '0b7c2a3e-1111-4222-8333-944455556667';
+  const legacy = path.join(dir, id + '.json');
+  fs.writeFileSync(legacy, JSON.stringify({ count: 5, commands: ['insights'], firstAt: '2026-12-01T00:00:00.000Z' }));
+  fs.writeFileSync(skip.markerPath(id, dir), JSON.stringify({ count: 2, commands: ['git-review'], firstAt: '2026-12-10T00:00:00.000Z' }));
+
+  skip.record(id, 'git-commit-message', dir);
+  assert.strictEqual(fs.existsSync(legacy), false, 'the old file is dropped');
+  assert.deepStrictEqual(skip.takeRecord(id, dir), {
+    count: 3, commands: ['git-review', 'git-commit-message'], firstAt: '2026-12-10T00:00:00.000Z',
+  });
+});
+
 // The legacy fallback must not bring the collision back: an id that the old
 // stripping would have changed never looks under an old name.
 test('an id with stripped characters never reads an old-name marker', (t) => {
