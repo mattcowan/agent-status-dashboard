@@ -460,6 +460,26 @@
         <p class="pe-hint" id="settingHibearnateHint">A card in a ticked column tells Hibearnate that a session is busy, while its last activity is in the time next to the column. When no column is ticked, the dashboard never keeps the laptop awake. A watched column shows ☕ in its header. Windows only.</p>
       </fieldset>
 
+      <!-- The frame rule (settings.framing; securityHeaders() in server.js).
+           Static markup, filled by openSettings() and never rebuilt by
+           render(), so no re-render guard is needed. The list is disabled
+           while the box is unticked, like the activity-window selects above,
+           because it does nothing then. A save with the box unticked leaves
+           the stored list as it is. -->
+      <fieldset class="st-group">
+        <legend>Frames</legend>
+        <label class="st-check">
+          <input type="checkbox" id="settingFraming" aria-describedby="settingFramingHint">
+          Let other pages show the dashboard in a frame
+        </label>
+        <p class="pe-hint" id="settingFramingHint">When this is off, no other page can show the dashboard in a frame. Turn it on to use the dashboard inside VS Code's Simple Browser or another local tool.</p>
+        <div class="pe-field st-frame-sources">
+          <label for="settingFramingSources">Pages that can show it, one per line</label>
+          <textarea id="settingFramingSources" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="settingFramingSourcesHint"></textarea>
+          <p class="pe-hint" id="settingFramingSourcesHint">Write a scheme, such as <code>vscode-webview:</code>, or an origin, such as <code>http://127.0.0.1:*</code>. Do not use spaces, quotes, <code>;</code> or <code>,</code>. The dashboard itself can always show itself.</p>
+        </div>
+      </fieldset>
+
       <!-- Same alert region as the project editor's: a failed save must be
            heard while focus stays on Save. -->
       <p class="pe-error" id="settingsError" role="alert"></p>

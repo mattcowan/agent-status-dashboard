@@ -3395,8 +3395,9 @@ function sourceLink(href, text, label, focusKey) {
 
 // ---------- settings dialog ----------
 
-// Server-side settings (lib/settings.js): the usage poll and, since #33,
-// whether a session may mark itself ended. One native <dialog> in index.html,
+// Server-side settings (lib/settings.js): the usage poll, whether a session
+// may mark itself ended (#33), the keep-awake columns (#42), and the frame
+// rule (which pages may show the dashboard in a frame). One native <dialog> in index.html,
 // reached from the topbar's ⚙ Settings and from the usage strip's ⚙ — the
 // strip is hidden until usage data exists, so it cannot be the only door.
 //
@@ -3425,8 +3426,30 @@ async function openSettings() {
   // A stored interval that is not one of the options (hand-edited file) would
   // leave the select blank; show the default instead of nothing.
   if (!interval.value) interval.value = '600000';
+  // The frame rule. The server always answers with its merged settings, so
+  // `sources` is the stored list or the default one; an empty list is a real
+  // answer ("only the dashboard itself") and shows as an empty box. Only an
+  // allow of exactly true reads as on, the same test the server makes.
+  const framing = cur.framing || {};
+  const frameOn = document.getElementById('settingFraming');
+  const frameList = document.getElementById('settingFramingSources');
+  frameOn.checked = framing.allow === true;
+  frameList.value = (Array.isArray(framing.sources) ? framing.sources : [])
+    .filter((s) => typeof s === 'string').join('\n');
+  frameList.disabled = !frameOn.checked;
+  frameList.removeAttribute('aria-invalid');
   document.getElementById('settingsError').textContent = '';
   dlg.showModal();
+}
+
+// The allowlist as the server wants it: one entry per non-blank line, with
+// the line's outer spaces trimmed. Spaces inside an entry are left for the
+// server to refuse, with the entry named, rather than silently joined.
+function framingSources() {
+  return document.getElementById('settingFramingSources').value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 // The freshness windows the dialog offers, in minutes, and the default for a
@@ -3499,10 +3522,14 @@ function watchedWindows() {
   const dlg = document.getElementById('settingsDialog');
   document.getElementById('settingsOpen').addEventListener('click', openSettings);
   document.getElementById('settingsCancel').addEventListener('click', () => dlg.close());
+  const frameOn = document.getElementById('settingFraming');
+  const frameList = document.getElementById('settingFramingSources');
+  frameOn.addEventListener('change', () => { frameList.disabled = !frameOn.checked; });
   document.getElementById('settingsForm').addEventListener('submit', async (e) => {
     e.preventDefault(); // method=dialog would close before the save is known to have worked
     const err = document.getElementById('settingsError');
     err.textContent = '';
+    frameList.removeAttribute('aria-invalid');
     const r = await api('POST', '/api/settings', {
       usagePoll: {
         enabled: document.getElementById('settingUsagePoll').checked,
@@ -3510,9 +3537,19 @@ function watchedWindows() {
       },
       selfEnd: { enabled: document.getElementById('settingSelfEnd').checked },
       hibearnate: { columns: checkedWatchedColumns(), freshMinutes: watchedWindows() },
+      // The list only while the box is ticked. Unticked, the list is disabled,
+      // and a refused entry there would be an error the user cannot fix
+      // without ticking the box again; the server's one-level merge keeps the
+      // stored list when `sources` is absent.
+      framing: frameOn.checked ? { allow: true, sources: framingSources() } : { allow: false },
     });
     if (!r.ok) {
       err.textContent = 'Could not save the settings' + (r.json && r.json.error ? ': ' + r.json.error : '.');
+      // A refused frame entry: mark the list, so a screen reader names the
+      // field that needs the change when focus goes back to it. The alert
+      // above has already said which entry, and focus stays on Save, as for
+      // every other failed save in this dialog.
+      if (r.json && r.json.field === 'framing') frameList.setAttribute('aria-invalid', 'true');
       return;
     }
     dlg.close();
