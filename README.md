@@ -283,9 +283,10 @@ Mechanically: each skipped prompt writes a small marker under
 `data/skipped-sessions/<sha256 of the session id>.json` (one file per session,
 so concurrent sessions can't race); the first non-skipped prompt consumes it and
 passes the count along on the card-creation POST. Markers for sessions that
-never came back are swept after 7 days. The flag is only applied when that POST is what *creates*
-the card — running `/git-commit-message` midway through an established session is
-routine and gets no *started late* badge. It does get a command tag, below.
+never came back are swept after 7 days. The flag is only applied when that POST
+is what *creates* the card — running `/git-commit-message` midway through an
+established session is routine and gets no *started late* badge. It does get a
+command tag, below.
 
 ### Command tags — which sessions ran a skipped command
 
