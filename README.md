@@ -378,6 +378,9 @@ and the % text, which carry the same meaning without relying on hue.
   in the strip says the same); failures degrade to a stale/error note, never a
   crash. A response the normalizer doesn't recognize is dumped to
   `data/usage-last-raw.json` so `lib/usage.js` can be recalibrated against it.
+- **Redirects:** the request carries your token, so it does not follow a
+  redirect. If the endpoint answers with a redirect, the strip shows "usage
+  endpoint redirected" and keeps the last values.
 - **When it refreshes:** whenever a session pings the dashboard (throttled to
   once per 5 min), or via the strip's **↻** button (30s floor). Background
   polling on a timer exists but is **off by default** — enable it in
