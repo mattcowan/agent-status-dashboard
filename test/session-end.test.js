@@ -34,7 +34,7 @@ function tmpDir() {
 }
 
 function fixture(cards) {
-  const s = new Store();
+  const s = new Store({ files: false });
   s._scheduleSave = () => {};
   s.board = { version: 1, columns: s.board.columns, cards: {} };
   s.archive = { version: 1, cards: {} };

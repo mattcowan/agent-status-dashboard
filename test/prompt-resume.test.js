@@ -16,7 +16,7 @@ const assert = require('node:assert');
 const { Store } = require('../lib/store');
 
 function fixture(cards) {
-  const s = new Store();
+  const s = new Store({ files: false });
   s.saves = 0;
   s._scheduleSave = () => { s.saves++; };
   s.board = { version: 1, columns: s.board.columns, cards: {} };

@@ -20,7 +20,7 @@ const repo = require('../lib/repo');
 const logRotate = require('../lib/log-rotate');
 
 function fixture(cards) {
-  const s = new Store();
+  const s = new Store({ files: false });
   s._scheduleSave = () => {};
   s.board = { version: 1, columns: s.board.columns.map((c) => Object.assign({}, c)), cards: {} };
   s.archive = { version: 1, cards: {} };

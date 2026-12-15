@@ -237,10 +237,16 @@ npm test                           # node --test over test/
 - **Server changes** (`server.js`, `lib/*`) need a restart, and a restart is a
   visible event for the user — see below.
 - **Tests** are `node:test` with `node:assert`. `test/store-projects.test.js`
-  is the pattern to copy: construct a real `Store`, stub `_scheduleSave`, and
-  replace `store.board` with a fixture. The constructor only *reads*
-  `data/board.json`, so tests never touch the user's real board — preserve that
-  property in any new suite.
+  is the pattern to copy: construct a real `Store` with
+  `new Store({ files: false })`, stub `_scheduleSave`, and replace
+  `store.board` with a fixture. `files: false` matters: the plain constructor
+  reads `data/board.json`, `archive.json` and `projects.json`, and
+  `readJsonSafe()` renames a corrupt one aside, so a plain `new Store()` in a
+  suite can move a file in the user's `data/`. With the option the store reads
+  and writes no file (`test/store-files.test.js` pins this). Preserve that
+  property in any new suite. The option covers `Store` only: `lib/settings.js`,
+  `lib/pending-ends.js` and `lib/skip-prompts.js` have their own `data/` paths,
+  so a suite that uses them must point them at a temp folder or a stand-in.
 - **Route tests** go through `createServer()` from `server.js`:
   `test/server-routes.test.js` is the pattern. Requiring `server.js` starts
   nothing; `node server.js` runs `main()` only because it is the entry point
@@ -296,9 +302,9 @@ npm test                           # node --test over test/
   or the same folder recorded with a different drive-letter case splits into
   two projects. This is Windows-shaped and knowingly so; see the README's
   platform section.
-- A **corrupt JSON file is backed up, not lost** (`readJsonSafe` writes a
-  `.bak-preupgrade` sibling and falls back). Keep that behaviour in any new
-  file reader.
+- A **corrupt JSON file is backed up, not lost** (`readJsonSafe` renames it
+  to a `.corrupt-<timestamp>` sibling and falls back). Keep that behaviour in
+  any new file reader.
 - Columns: `DEFAULT_COLUMNS` are reconciled into an existing board on every
   boot, so label/colour changes propagate — but the user's custom columns and
   their chosen order are left alone. `done` stays pinned last.

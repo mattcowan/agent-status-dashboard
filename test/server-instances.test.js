@@ -21,7 +21,7 @@ const settingsLib = require('../lib/settings');
 const { createServer } = require('../server');
 
 function fixtureStore() {
-  const s = new Store();
+  const s = new Store({ files: false });
   s._scheduleSave = () => {};
   s._archiveDirty = false;
   s.board = { version: 1, columns: s.board.columns, cards: {} };

@@ -11,9 +11,9 @@
 // The server here listens on port 0 (an ephemeral port) with stand-ins for
 // everything that would touch the user's data or the network:
 //
-//   store        a real Store with its debounced save stubbed out and a
-//                fixture board, the store-projects.test.js pattern (the
-//                constructor only READS data/board.json; nothing is written)
+//   store        a real Store built with { files: false } (it reads and writes
+//                no file in data/), its debounced save stubbed out and a
+//                fixture board: the store-projects.test.js pattern
 //   issueStore   a real IssueStore on a file in a fresh temp folder
 //   settings     an in-memory settings store (no data/settings.json)
 //   usage        a stub that never fetches (lib/usage.js is never loaded)
@@ -67,7 +67,7 @@ global.clearInterval = function (t) {
 };
 
 function fixtureStore() {
-  const s = new Store();
+  const s = new Store({ files: false });
   s._scheduleSave = () => {};
   s._archiveDirty = false;
   s.board = { version: 1, columns: s.board.columns, cards: {} };
@@ -203,14 +203,23 @@ test('a path the file system refuses gets a 400 and the server keeps answering',
   assert.match(next.text, /<script src="\/app\.js"><\/script>/);
 });
 
-test('a request target the URL parser cannot read gets a 400 and the server keeps answering', async (t) => {
+test('a request target the URL parser cannot read gets a 400 and the server keeps answering', async () => {
   // The listener's 400 also covers a real bug in a route, so the error is
   // logged: a server fault must not pass for a client mistake with no trace.
-  const logged = t.mock.method(console, 'error', () => {});
-  const raw = await rawRequest(['GET ' + UNREADABLE_TARGET + ' HTTP/1.1\r\nHost:127.0.0.1:' + port + '\r\nConnection: close\r\n\r\n']);
+  // console.error is swapped by hand, not with t.mock.method(), which needs
+  // Node 18.13; package.json allows every Node 18.
+  const logged = [];
+  const realError = console.error;
+  console.error = (...args) => { logged.push(String(args[0])); };
+  let raw;
+  try {
+    raw = await rawRequest(['GET ' + UNREADABLE_TARGET + ' HTTP/1.1\r\nHost:127.0.0.1:' + port + '\r\nConnection: close\r\n\r\n']);
+  } finally {
+    console.error = realError;
+  }
   assert.strictEqual(statusOf(raw), 400, raw.slice(0, 200));
   assert.match(raw, /x-frame-options: DENY/i, 'the 400 carries the headers too');
-  assert.ok(logged.mock.calls.some((c) => /^\[server\] request failed: /.test(String(c.arguments[0]))),
+  assert.ok(logged.some((line) => /^\[server\] request failed: /.test(line)),
     'the error is written to the log');
   const next = await request('GET', '/api/health');
   assert.strictEqual(next.status, 200);

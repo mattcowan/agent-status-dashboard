@@ -14,9 +14,9 @@
 //                           two invariants (never create a card, never bump
 //                           lastActiveAt) are both easy to break by accident.
 //
-// A real Store is used, with its debounced save stubbed out and its in-memory
-// board replaced by a fixture: the constructor only READS data/board.json, so
-// nothing here touches the user's real board.
+// A real Store is used, built with { files: false } so it reads and writes no
+// file in data/, with its debounced save stubbed out and its in-memory board
+// replaced by a fixture. Nothing here touches the user's real board.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -47,7 +47,7 @@ function card(over) {
 
 // A Store whose board/archive are the given fixtures and whose saves are inert.
 function fixture(boardCards, archiveCards) {
-  const s = new Store();
+  const s = new Store({ files: false });
   s._scheduleSave = () => {};
   s._archiveDirty = false;
   s.board = { version: 1, columns: s.board.columns, cards: {} };
