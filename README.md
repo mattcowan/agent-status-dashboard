@@ -705,7 +705,9 @@ Each row carries:
   the most recent card: a session opened in a sub-folder may never have resolved
   a remote, and blanking the row over that would drop a working link. A card's
   link follows its folder's git remote, with no restart. The card gets the new
-  link at the session's next prompt or status update. The dashboard keeps a
+  link at the session's next prompt or status update. A new card shows its
+  link a moment after the card appears: the server reads git in the
+  background, so a slow git does not stop other requests. The dashboard keeps a
   folder's remote for 30 seconds before it reads it again, so a prompt in the
   first 30 seconds after the change can still show the old link, until the
   prompt after it. A card keeps its link when git cannot read a remote. A
@@ -955,19 +957,52 @@ lib/project-meta.js  checks for the edit dialog (name, links, keywords, note)
 lib/pending-ends.js  SessionEnd markers written when the server cannot take the end
 lib/hibearnate.js    the busy report for Hibearnate (Windows only)
 lib/issues.js        the Issues tab: field checks and data/issues.json
+lib/log-rotate.js    rotates data/server.log when the CLI starts the server
 bin/status.js        the one CLI (hooks + Claude subcommands + ensure-server)
 public/              index.html, app.js, styles.css  (self-contained UI)
 examples/            hook config, CLAUDE.md block, /post-status command (setup)
 data/                board.json, archive.json, settings.json, usage.json,
                      projects.json, issues.json, skip-prompts.json, skipped-sessions/,
                      pending-ends/,
-                     server.port/pid/log  (runtime, gitignored)
+                     server.port/pid/log, server.log.1  (runtime, gitignored)
 ```
 
 - **Active** cards live in `data/board.json`; **archived** (dumped) cards move to
   `data/archive.json`. Both are plain JSON you can inspect or back up.
 - Writes are atomic (temp file + rename) and debounced, and a corrupt file is
   backed up rather than lost.
+
+### Size limits
+
+A long session does not make the board file grow without limit. Each card has
+these limits:
+
+| Field | Limit | At the limit |
+|---|---|---|
+| History | 200 entries | The oldest entry is removed when a new entry is added. |
+| Files edited outside the project | 100 files | The oldest file is removed from the list. A path longer than 1,024 characters is not recorded. |
+| Headline | 300 characters | The text is cut and ends with "…". |
+| Description | 20,000 characters | The text is cut and ends with "…". This applies to every command that writes the description, and to notes. |
+| Notes (`note --bullet`) | 4,000 characters or 60 lines | The oldest notes are removed. The first line says "(older notes trimmed)". |
+| "Where it left off" | 2,000 characters | The text is cut. The Stop hook already shortens it to 280 characters. |
+| Column name | 60 characters | The name is cut. |
+| Automatic title, session slug | 300 and 200 characters | The text is cut. |
+| Git branch, transcript path, model | 255, 1,024 and 100 characters | A longer value is not recorded. The card keeps its old value. |
+
+- A value of the wrong type is ignored. For example, a column name or a
+  "where it left off" value must be text.
+- A card from an older board file loads with all of its fields. Its history
+  and its list of edited files become shorter at the next change of that list.
+- Each hook reads the transcript one time, from the end. It stops when it has
+  the data that it needs. Thus a hook usually reads only the last part of a
+  long transcript.
+
+The server writes its messages to `data/server.log`. When the CLI starts the
+server and the log is 1 MB or larger, the CLI renames the log to
+`server.log.1`. The server then starts a new log. The CLI keeps only one old
+copy: it replaces an older `server.log.1`. The CLI does this check only when it
+starts the server. Thus a server that runs for a long time can make its log
+larger than 1 MB. The next start rotates it.
 
 ## Notes
 

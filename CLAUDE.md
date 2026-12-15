@@ -60,8 +60,21 @@ server.js            HTTP server: REST API + static UI + SSE. Small enough to
 lib/config.js        port/paths resolution (PORT env, data/server.port)
 lib/store.js         the whole data model: in-memory board, debounced atomic
                      save, column logic, project roll-ups. The big one.
+                     Per-card limits (history 200, externalEdits 100,
+                     headline 300, body 20,000, leftOff, edit path, column
+                     label) are named constants at the top, exported as
+                     LIMITS, and stated in the README's "Size limits". A
+                     card loaded from an older file is never trimmed on
+                     load, only on its next write to that field.
 lib/transcript.js    extractors over Claude Code transcripts (.jsonl):
-                     last assistant message, model, ai-title, slug, git branch
+                     last assistant message, model, ai-title, slug, git
+                     branch. summarize() gets all of them from ONE backward,
+                     chunked read that stops when every answer is found;
+                     test/transcript.test.js keeps the old full-read
+                     versions as the reference the results must equal.
+lib/log-rotate.js    rotates data/server.log to server.log.1 at 1 MB, run by
+                     ensureServer() before it opens the log for the spawn.
+                     Never throws: a hook must not fail over a log.
 lib/usage.js         usage-limits fetch + tolerant normalizer (undocumented API)
 lib/settings.js      server-side settings (data/settings.json)
 lib/skip-prompts.js  the skip list — commands that don't earn a card
@@ -71,7 +84,12 @@ lib/repo.js          resolves a folder's git remote to the GitHub URL the
                      30 s, not for the server's lifetime (issue #29): a
                      resumed card is refreshed in the background against
                      its STORED folder (Store.refreshRepoUrl), and a failed
-                     git read never clears a stored link.
+                     git read never clears a stored link. A NEW card gets
+                     its link the same background way: the request path
+                     never calls the synchronous webUrl(), because
+                     execFileSync would hold the event loop. The cache
+                     evicts expired entries on write and caps at
+                     MAX_ENTRIES.
 lib/project-meta.js  validation for the Projects view's edit dialog (name,
                      repo link, other links, keywords, note). The store
                      keeps the edits in data/projects.json and overlays them
