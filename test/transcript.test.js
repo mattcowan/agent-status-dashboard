@@ -224,6 +224,20 @@ test('eachLineFromEnd() yields the same lines as a full split, in reverse', (t) 
   }
 });
 
+// The last line has no line break and ends in a lone \r. A full split keeps
+// that \r; so must the backward walk, also when the first chunk it reads holds
+// no line break at all.
+test('a last line with no line break keeps a trailing \\r', (t) => {
+  const content = 'a\n' + 'b'.repeat(40) + '\r';
+  const file = tempFile(t, 'cr.txt', content);
+  const want = content.split(/\r?\n/).reverse();
+  for (const chunk of [4, 16, 64]) {
+    const got = [];
+    assert.strictEqual(transcript.eachLineFromEnd(file, (l) => { got.push(l); }, chunk), true);
+    assert.deepStrictEqual(got, want, 'chunk=' + chunk);
+  }
+});
+
 test('a missing file, a folder, or no path gives the empty answers', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csd-transcript-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
