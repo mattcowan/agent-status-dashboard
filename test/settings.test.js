@@ -6,11 +6,16 @@
 // merge() used to accept any value whose typeof matched the default, and
 // typeof null, typeof [] and typeof {} are all 'object'. A hand-edited
 // settings.json could then hand the lease code null or an object where a list
-// of keys belongs. These tests only call the pure functions: requiring the
-// module reads data/settings.json, but nothing here writes it.
+// of keys belongs. These tests call the pure functions, and settings stores
+// that live in memory or in a fresh temp folder. Requiring the module no
+// longer reads data/settings.json (the default store is built on first use),
+// and nothing here calls the default store.
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const s = require('../lib/settings');
 
@@ -95,4 +100,138 @@ test('the other settings still merge as before', () => {
   assert.strictEqual(out.usagePoll.enabled, false);
   assert.strictEqual(out.usagePoll.intervalMs, 600000);
   assert.strictEqual('extra' in out, false);
+});
+
+// setInterval() turns a delay past 2^31-1 ms into 1 ms, so an unbounded
+// intervalMs made the usage poll spin. clampPollMs is the bound.
+test('the usage poll interval is held between the floor and a day', () => {
+  assert.equal(s.clampPollMs(1e15), s.MAX_POLL_MS, 'far past the timer limit');
+  assert.equal(s.clampPollMs(2147483648), s.MAX_POLL_MS, 'one past the timer limit');
+  assert.equal(s.clampPollMs(0), s.MIN_POLL_MS);
+  assert.equal(s.clampPollMs(-5), s.MIN_POLL_MS);
+  assert.equal(s.clampPollMs(600000), 600000, 'a dialog choice is kept');
+  assert.ok(s.MAX_POLL_MS < 2147483647, 'the ceiling itself fits in a timer');
+});
+
+test('a poll interval that is not a number falls back to the default', () => {
+  for (const bad of [NaN, Infinity, '600000', null, undefined]) {
+    assert.equal(s.clampPollMs(bad), s.DEFAULTS.usagePoll.intervalMs, String(bad));
+  }
+});
+
+// A settings file in a fresh temp folder, never data/settings.json.
+function tempSettingsFile(content) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asd-settings-'));
+  const file = path.join(dir, 'settings.json');
+  if (content !== undefined) fs.writeFileSync(file, JSON.stringify(content));
+  return { dir, file };
+}
+
+test('the poll interval is clamped on save and on load', () => {
+  const mem = s.createSettingsStore(null);
+  assert.equal(mem.updateSettings({ usagePoll: { intervalMs: 1e15 } }).usagePoll.intervalMs, s.MAX_POLL_MS, 'save');
+  assert.equal(mem.updateSettings({ usagePoll: { intervalMs: 1 } }).usagePoll.intervalMs, s.MIN_POLL_MS, 'save, floor');
+  const t = tempSettingsFile({ usagePoll: { enabled: true, intervalMs: 1e15 } });
+  try {
+    assert.equal(s.createSettingsStore(t.file).getSettings().usagePoll.intervalMs, s.MAX_POLL_MS, 'load');
+  } finally {
+    fs.rmSync(t.dir, { recursive: true, force: true });
+  }
+});
+
+test('an in-memory settings store never writes a file', () => {
+  const t = tempSettingsFile();
+  try {
+    const mem = s.createSettingsStore(null);
+    mem.updateSettings({ selfEnd: { enabled: true } });
+    assert.strictEqual(mem.getSettings().selfEnd.enabled, true);
+    assert.deepStrictEqual(fs.readdirSync(t.dir), []);
+    // And a store on a file does write it, so the check above means something.
+    const onFile = s.createSettingsStore(t.file);
+    onFile.updateSettings({ selfEnd: { enabled: true } });
+    assert.strictEqual(JSON.parse(fs.readFileSync(t.file, 'utf8')).selfEnd.enabled, true);
+  } finally {
+    fs.rmSync(t.dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- the frame rule (settings.framing) ----------
+
+const FRAME_DEFAULTS = ['vscode-webview:', 'http://127.0.0.1:*', 'http://localhost:*'];
+
+test('framing is off by default, with the VS Code and loopback list', () => {
+  const out = s.merge(s.DEFAULTS, {});
+  assert.strictEqual(out.framing.allow, false);
+  assert.deepStrictEqual(out.framing.sources, FRAME_DEFAULTS);
+  out.framing.sources.push('x:');
+  assert.deepStrictEqual(s.DEFAULTS.framing.sources, FRAME_DEFAULTS, 'the default list is a copy');
+});
+
+test('a stored allow that is not a boolean reads as off', () => {
+  for (const bad of ['true', 1, null, {}, []]) {
+    assert.strictEqual(s.merge(s.DEFAULTS, { framing: { allow: bad } }).framing.allow, false, JSON.stringify(bad));
+  }
+  assert.strictEqual(s.merge(s.DEFAULTS, { framing: { allow: true } }).framing.allow, true);
+});
+
+test('scheme and host sources are accepted', () => {
+  for (const good of FRAME_DEFAULTS.concat(['https://*.example.com', 'example.com:8080',
+    'http://localhost:3000/tools/', 'https://example.com', 'file:', '*.example.com',
+    'https://*.example.co.uk:*'])) {
+    assert.strictEqual(s.frameSourceError(good), null, good);
+  }
+});
+
+test('a scheme that cannot name a framing page is refused', () => {
+  for (const v of ['data:', 'blob:', 'filesystem:', 'javascript:', 'JavaScript:']) {
+    assert.match(String(s.frameSourceError(v)), /cannot name a page/, v);
+  }
+});
+
+// Valid CSP, but each names every site, which would make the allowlist no
+// allowlist at all. A source scoped to one domain ("*.example.com") is kept.
+test('a source that would let every site frame the dashboard is refused', () => {
+  for (const wide of ['*', 'http:', 'https:', 'HTTPS:', 'ws:', 'wss:', 'https://*', 'http://*:*',
+    '*:8080', 'https://*/path', '*.com', 'https://*.com', 'http://*.org:*', '*.com/path']) {
+    assert.match(String(s.frameSourceError(wide)), /every site/, wide);
+  }
+  const out = s.merge(s.DEFAULTS, { framing: { allow: true, sources: ['https:', 'vscode-webview:', '*'] } });
+  assert.deepStrictEqual(out.framing.sources, ['vscode-webview:'], 'dropped on load as well');
+});
+
+test('an entry that is not a valid frame source is refused', () => {
+  const bad = ['a b', 'http://x ', 'x;script-src *', 'a,b', "'self'", '"x"', 'x`y', 'a\\b',
+    'http://x\r\nSet-Cookie: a=b', 'x\u0000', 'x\u007f', 'http://exa_mple.com', 'http://x:99999999',
+    'a'.repeat(201), '', 7, null, {}];
+  for (const v of bad) assert.notStrictEqual(s.frameSourceError(v), null, JSON.stringify(v));
+});
+
+test('bad entries are dropped on load, and the good ones kept', () => {
+  const out = s.merge(s.DEFAULTS, { framing: { allow: true, sources: ['vscode-webview:', 'a b', 'x;y', 3, 'vscode-webview:', 'http://localhost:*'] } });
+  assert.deepStrictEqual(out.framing.sources, ['vscode-webview:', 'http://localhost:*']);
+  assert.deepStrictEqual(s.merge(s.DEFAULTS, { framing: { sources: 'vscode-webview:' } }).framing.sources, FRAME_DEFAULTS,
+    'a list of the wrong type falls back to the default list');
+  assert.deepStrictEqual(s.merge(s.DEFAULTS, { framing: { sources: [] } }).framing.sources, [],
+    'an empty list is kept: only the dashboard itself');
+  const many = Array.from({ length: s.MAX_FRAME_SOURCES + 5 }, (_, i) => 'http://h' + i + ':*');
+  assert.strictEqual(s.merge(s.DEFAULTS, { framing: { sources: many } }).framing.sources.length, s.MAX_FRAME_SOURCES);
+});
+
+test('a framing patch with a bad entry or a bad allow is refused on save', () => {
+  assert.strictEqual(s.framingPatchError({ allow: true, sources: FRAME_DEFAULTS }), null);
+  assert.strictEqual(s.framingPatchError({ allow: false }), null);
+  assert.match(s.framingPatchError({ allow: true, sources: ['ok:', 'a b'] }), /"a b"/);
+  assert.match(s.framingPatchError({ allow: 'yes' }), /true or false/);
+  assert.match(s.framingPatchError({ sources: 'vscode-webview:' }), /list/);
+  for (const bad of [null, 'x', [], 3]) assert.match(s.framingPatchError(bad), /object/, JSON.stringify(bad));
+  const many = Array.from({ length: s.MAX_FRAME_SOURCES + 1 }, (_, i) => 'http://h' + i + ':*');
+  assert.match(s.framingPatchError({ sources: many }), /at most/);
+});
+
+test('a framing save keeps the list when only allow is sent', () => {
+  const mem = s.createSettingsStore(null);
+  mem.updateSettings({ framing: { allow: true, sources: ['vscode-webview:'] } });
+  const out = mem.updateSettings({ framing: { allow: false } });
+  assert.strictEqual(out.framing.allow, false);
+  assert.deepStrictEqual(out.framing.sources, ['vscode-webview:']);
 });

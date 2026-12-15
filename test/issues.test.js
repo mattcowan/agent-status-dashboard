@@ -86,6 +86,16 @@ test('repo accepts owner/repo and github.com URLs, and refuses anything that cou
   }
 });
 
+test('a repo part of "." or ".." is refused, and other dotted names are kept', () => {
+  // Both would be read as path segments in every link built from the value.
+  for (const bad of ['owner/.', 'owner/..', 'https://github.com/owner/..']) {
+    assert.match(cleanPatch(null, Object.assign({}, UPSTREAM, { repo: bad }), { create: true }).error || '', /repo must be/, bad);
+  }
+  for (const good of ['owner/.github', 'owner/x.js', 'owner/...', 'owner/a..b']) {
+    assert.strictEqual(cleanPatch(null, Object.assign({}, UPSTREAM, { repo: good }), { create: true }).issue.repo, good, good);
+  }
+});
+
 test('links must be http(s) without credentials', () => {
   const base = Object.assign({}, UPSTREAM);
   assert.match(cleanPatch(null, Object.assign({ issueUrl: 'javascript:alert(1)' }, base), { create: true }).error, /issueUrl must start with http/);
