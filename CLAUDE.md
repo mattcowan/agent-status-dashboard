@@ -269,8 +269,8 @@ npm test                           # node --test over test/
   two projects. This is Windows-shaped and knowingly so; see the README's
   platform section.
 - A **corrupt JSON file is backed up, not lost** (`readJsonSafe` renames it
-  to a `.corrupt-<timestamp>` sibling and falls back). Keep that behaviour in any new
-  file reader.
+  to a `.corrupt-<timestamp>` sibling and falls back). Keep that behaviour in
+  any new file reader.
 - Columns: `DEFAULT_COLUMNS` are reconciled into an existing board on every
   boot, so label/colour changes propagate — but the user's custom columns and
   their chosen order are left alone. `done` stays pinned last.
