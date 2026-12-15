@@ -255,16 +255,22 @@ async function handleApi(req, res, pathname, query) {
     if (isNew && body.source !== 'prompt' && skipPrompts.hasPendingSkip(body.session)) {
       return sendJson(res, 200, { card: null, suppressed: true });
     }
-    // A new card gets its link synchronously, so it is in this response. An
-    // existing card is refreshed in the background instead (issue #29): this
-    // POST runs on every prompt and every status.js call, and a resumed card
-    // must pick up a changed remote rather than keep the link it saw at
-    // creation. The refresh reads the card's STORED folder, not body.project —
-    // status.js sends its own cwd, which can be a sub-folder or somewhere else
-    // entirely, and must not relink the card to that.
-    const repoUrl = isNew && body.project ? repo.webUrl(body.project) : null;
-    const card = store.upsertSession(body.session, body.project, body.source, repoUrl, body.model);
-    if (!isNew && card.project) refreshCardRepo(card.id, card.project);
+    // Every card's link is filled in the background, a new card's included.
+    // A new card used to get its link from a synchronous `git` read here, so
+    // it was in this response, but execFileSync holds the whole event loop
+    // (up to its 2.5 s timeout on a slow or missing git) and every other
+    // request and SSE stream waited behind it. Now the card is created with
+    // no link and refreshRepoUrl() fills it a moment later; the save that
+    // follows sends the usual 'change' event, so the board shows it. An
+    // existing card goes through the same refresh (issue #29): this POST
+    // runs on every prompt and every status.js call, and a resumed card must
+    // pick up a changed remote rather than keep the link it saw at creation.
+    // The refresh reads the card's STORED folder, not body.project — status.js
+    // sends its own cwd, which can be a sub-folder or somewhere else entirely,
+    // and must not relink the card to that. For a new card the two are the
+    // same, because upsertSession() stores body.project.
+    const card = store.upsertSession(body.session, body.project, body.source, null, body.model);
+    if (card.project) refreshCardRepo(card.id, card.project);
     store.setSessionMeta(body.session, body);
     if (isNew && body.skippedBefore) store.noteSkippedBefore(body.session, body.skippedBefore);
     usage.maybeRefresh();
@@ -735,8 +741,9 @@ async function backfillRepoUrls() {
   }
 }
 
-// Fire-and-forget: re-read a resumed card's git remote and update its link if
-// the remote changed. Never awaited by the request, so a slow or missing git
+// Fire-and-forget: read a card's git remote and fill its link, or update it if
+// the remote changed. Runs for a new card (its first link) and a resumed one
+// alike. Never awaited by the request, so a slow or missing git
 // costs the hook nothing; repo.webUrlAsync's short-lived cache and shared
 // in-flight read keep a burst of prompts to one spawn.
 function refreshCardRepo(id, project) {
