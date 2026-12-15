@@ -1068,6 +1068,13 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
    so the label's ellipsis eats the space before the mark does. */
 .col-head .col-awake { flex: none; font-size: 14px; line-height: 1; cursor: help; }
 .st-group code { font-size: 12px; }
+/* The frame allowlist: the project editor's field and textarea look, set
+   under its checkbox. Monospace, because each line is a CSP source and a
+   stray character matters. Dimmed while disabled, like the window selects. */
+.st-frame-sources { margin: 8px 0 0; }
+.st-frame-sources textarea { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
+.st-frame-sources textarea:disabled { opacity: 0.55; }
+.st-frame-sources textarea[aria-invalid="true"] { border-color: var(--danger-text); }
 .pe-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .pe-actions button:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 2px; }
 

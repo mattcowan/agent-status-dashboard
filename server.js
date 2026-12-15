@@ -14,28 +14,50 @@ const url = require('url');
 
 const config = require('./lib/config');
 const { Store, isReservedId } = require('./lib/store');
-const repo = require('./lib/repo');
-const usage = require('./lib/usage');
-const settings = require('./lib/settings');
-const skipPrompts = require('./lib/skip-prompts');
+const settingsLib = require('./lib/settings');
 const origin = require('./lib/origin');
 const pendingEnds = require('./lib/pending-ends');
 const hibearnate = require('./lib/hibearnate');
 const issues = require('./lib/issues');
 
 const VERSION = require('./package.json').version;
-const store = new Store();
+
+// The collaborators every route below reads. createServer() binds them, once
+// per process; `node server.js` binds the real ones (main(), at the bottom).
+// They are module bindings, not arguments passed down through every function,
+// so the route code reads as it did when they were constants built at require
+// time. That is what kept this file out of the test suites: requiring it
+// built the store, bound the port and started the timers. A route test now
+// passes its own stand-ins for whatever touches the disk or the network (a
+// Store holding a fixture board, an in-memory settings store, a usage module
+// that never fetches) and listens on port 0.
+let store = null;        // the board (lib/store.js)
 // The Issues tab's own store (issue #48), in data/issues.json. Separate from
 // the board on purpose; see the header of lib/issues.js.
-const issueStore = new issues.IssueStore();
+let issueStore = null;
+let settings = null;     // { getSettings, updateSettings } (lib/settings.js)
+let usage = null;        // lib/usage.js
+let repo = null;         // lib/repo.js
+let skipPrompts = null;  // lib/skip-prompts.js
+// The port the listening socket bound, for the write gate (lib/origin.js).
+// Taken from server.address() on 'listening', never re-read from PORT or
+// data/server.port, so an edit to that file while the server runs cannot
+// turn every browser write into a 403. null until then, and the gate refuses
+// a request with an Origin while it is.
+let boundPort = null;
+// Whether this server runs the background work (the busy lease, the pending
+// end drain, the repo-link backfill, the usage poll). True for `node
+// server.js`; a route test turns it off.
+let runBackground = false;
 
 // Who a write came from, for an item's history. The CLI sends the session id
 // (and an optional --by label); the tab sends by: 'dashboard'. A session id is
 // turned into its card's project label here, so the history reads
 // "gutenberg" rather than a uuid, and the id is kept to find the card.
 function issueWho(raw) {
-  // The body is not checked yet: JSON null or an array reaches here, and the
-  // store answers it with a 400.
+  // readBody() only ever hands over a plain object, but this is also the one
+  // caller that reads the body before the store has looked at it, so it checks
+  // for itself rather than lean on that.
   const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const who = { by: typeof body.by === 'string' ? body.by : '', session: typeof body.session === 'string' ? body.session : '' };
   if (!who.by && who.session) {
@@ -71,19 +93,51 @@ function sendJson(res, status, obj) {
   res.end(body);
 }
 
+// Every route reads the body as an object and takes fields off it, so that is
+// what this always resolves to. JSON that parses to something else (null, a
+// string, a number, an array) used to come back as itself: `null` threw at the
+// first `body.session` and "str" at the first `'auto' in fields`, both answered
+// with a 500 carrying the TypeError text. Now they read as "no fields sent" and
+// each route answers with its own 400.
+//
+// setEncoding, not `data += chunk` on raw Buffers: a chunk boundary can fall in
+// the middle of a multi-byte character, and converting each chunk on its own
+// turned both halves into U+FFFD. A headline or a "where it left off" line with
+// an accent or an emoji at the wrong offset was stored damaged. The stream's
+// own decoder holds the partial character until the rest arrives.
+//
+// The cap counts bytes, not string length. With setEncoding the chunks are
+// strings, and data.length counts UTF-16 code units, so a body of three-byte
+// characters could reach about 3 MB under a "1e6" length test.
+const MAX_BODY_BYTES = 1024 * 1024;
+
 function readBody(req) {
   return new Promise((resolve) => {
     let data = '';
+    let bytes = 0;
+    req.setEncoding('utf8');
     req.on('data', (chunk) => {
+      bytes += Buffer.byteLength(chunk, 'utf8');
+      if (bytes > MAX_BODY_BYTES) { req.destroy(); resolve({}); return; }
       data += chunk;
-      if (data.length > 1e6) { req.destroy(); resolve({}); } // 1MB cap
     });
     req.on('end', () => {
       if (!data.trim()) return resolve({});
-      try { resolve(JSON.parse(data)); } catch (_) { resolve({}); }
+      let parsed = null;
+      try { parsed = JSON.parse(data); } catch (_) { /* answered as empty */ }
+      resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
     });
     req.on('error', () => resolve({}));
   });
+}
+
+// A session id from a request body, or '' when it is not usable. Ids key the
+// card maps and are echoed into card.id, so only a non-empty string is one: an
+// object or an array used to be accepted, stored as the card's id, and keyed
+// under its String() form ("[object Object]"), which no later request for that
+// card could ever name.
+function sessionOf(body) {
+  return typeof body.session === 'string' ? body.session : '';
 }
 
 // Reveal a directory in the OS file manager. The path always comes from a card
@@ -97,9 +151,16 @@ function openFolder(res, dir) {
     if (err) return sendJson(res, 404, { error: 'folder no longer exists', path: target });
     if (!stats.isDirectory()) return sendJson(res, 400, { error: 'not a folder', path: target });
 
-    const cmd = process.platform === 'win32' ? 'explorer.exe'
-      : process.platform === 'darwin' ? 'open' : 'xdg-open';
-    execFile(cmd, [target], (spawnErr) => {
+    // macOS gets `open -R` (reveal in Finder: a Finder window with the folder
+    // selected), never a bare `open`. On macOS an app bundle (Foo.app) IS a
+    // directory, so isDirectory() above lets it through, and `open` on a
+    // bundle launches the app rather than showing it. A card's folder is a
+    // place to look at; this route must never start a program. explorer.exe
+    // and xdg-open open a directory as a directory, so they keep the plain
+    // form.
+    const [cmd, args] = process.platform === 'win32' ? ['explorer.exe', [target]]
+      : process.platform === 'darwin' ? ['open', ['-R', target]] : ['xdg-open', [target]];
+    execFile(cmd, args, (spawnErr) => {
       if (spawnErr) {
         // explorer.exe exits 1 even when it opened the window, so on Windows a
         // non-zero exit says nothing and only a spawn failure counts. open and
@@ -116,7 +177,11 @@ function openFolder(res, dir) {
 
 function serveStatic(req, res, pathname) {
   const decoded = safeDecode(pathname === '/' ? '/index.html' : pathname);
-  if (decoded === null) { res.writeHead(400); res.end('Bad request'); return; }
+  // A path no file can have is answered here. fs.readFile() reports some bad
+  // paths by throwing synchronously rather than through its callback; the
+  // listener's try/catch would turn that into a 400 too, but this check
+  // comes first so the answer says what was wrong.
+  if (decoded === null || decoded.indexOf('\0') !== -1) { res.writeHead(400); res.end('Bad request'); return; }
   const rel = decoded.replace(/\\/g, '/');
   // Prevent path traversal: resolve, then require the result to be PUBLIC_DIR
   // itself or a path beneath it (a path.sep boundary, so "public2" can't match
@@ -142,7 +207,7 @@ async function handleApi(req, res, pathname, query) {
   // A read needs a loopback Host; every write has to come from a trusted origin
   // on a loopback host. The rule and its reasoning live in lib/origin.js, where they can be
   // tested without standing a server up.
-  if (!origin.allowsRequest(method, req)) {
+  if (!origin.allowsRequest(method, req, boundPort)) {
     return sendJson(res, 403, { error: 'forbidden' });
   }
 
@@ -233,7 +298,10 @@ async function handleApi(req, res, pathname, query) {
   // Session upsert (first-prompt hook / CLI)
   if (method === 'POST' && pathname === '/api/cards') {
     const body = await readBody(req);
-    if (!body.session) return sendJson(res, 400, { error: 'session required' });
+    if (!sessionOf(body)) return sendJson(res, 400, { error: 'session required' });
+    // The folder is compared, labeled and handed to git and to the file
+    // manager as a path, so anything that is not a string is "no folder".
+    if (typeof body.project !== 'string') body.project = '';
     // A prototype member name ("__proto__", "constructor") can never be a
     // card id — see ownCard() in lib/store.js. upsertSession() refuses it too
     // and returns null, which the lines below would then dereference.
@@ -255,16 +323,22 @@ async function handleApi(req, res, pathname, query) {
     if (isNew && body.source !== 'prompt' && skipPrompts.hasPendingSkip(body.session)) {
       return sendJson(res, 200, { card: null, suppressed: true });
     }
-    // A new card gets its link synchronously, so it is in this response. An
-    // existing card is refreshed in the background instead (issue #29): this
-    // POST runs on every prompt and every status.js call, and a resumed card
-    // must pick up a changed remote rather than keep the link it saw at
-    // creation. The refresh reads the card's STORED folder, not body.project —
-    // status.js sends its own cwd, which can be a sub-folder or somewhere else
-    // entirely, and must not relink the card to that.
-    const repoUrl = isNew && body.project ? repo.webUrl(body.project) : null;
-    const card = store.upsertSession(body.session, body.project, body.source, repoUrl, body.model);
-    if (!isNew && card.project) refreshCardRepo(card.id, card.project);
+    // Every card's link is filled in the background, a new card's included.
+    // A new card used to get its link from a synchronous `git` read here, so
+    // it was in this response, but execFileSync holds the whole event loop
+    // (up to its 2.5 s timeout on a slow or missing git) and every other
+    // request and SSE stream waited behind it. Now the card is created with
+    // no link and refreshRepoUrl() fills it a moment later; the save that
+    // follows sends the usual 'change' event, so the board shows it. An
+    // existing card goes through the same refresh (issue #29): this POST
+    // runs on every prompt and every status.js call, and a resumed card must
+    // pick up a changed remote rather than keep the link it saw at creation.
+    // The refresh reads the card's STORED folder, not body.project — status.js
+    // sends its own cwd, which can be a sub-folder or somewhere else entirely,
+    // and must not relink the card to that. For a new card the two are the
+    // same, because upsertSession() stores body.project.
+    const card = store.upsertSession(body.session, body.project, body.source, null, body.model);
+    if (card.project) refreshCardRepo(card.id, card.project);
     store.setSessionMeta(body.session, body);
     if (isNew && body.skippedBefore) store.noteSkippedBefore(body.session, body.skippedBefore);
     usage.maybeRefresh();
@@ -285,7 +359,7 @@ async function handleApi(req, res, pathname, query) {
   // a session whose every prompt is skip-listed still never starts the server.
   if (method === 'POST' && pathname === '/api/hook/skipped-command') {
     const body = await readBody(req);
-    if (!body.session) return sendJson(res, 400, { error: 'session required' });
+    if (!sessionOf(body)) return sendJson(res, 400, { error: 'session required' });
     const card = store.noteSkipCommand(body.session, body.command);
     // Still 200 either way — the hook must never fail a prompt over a tag — but
     // `reason` separates the two ways nothing happened. "no-card" is the normal
@@ -300,7 +374,7 @@ async function handleApi(req, res, pathname, query) {
   // Backstop (Stop hook)
   if (method === 'POST' && pathname === '/api/hook/stop') {
     const body = await readBody(req);
-    if (!body.session) return sendJson(res, 400, { error: 'session required' });
+    if (!sessionOf(body)) return sendJson(res, 400, { error: 'session required' });
     // Record the model regardless of column (the backstop only acts on
     // 'working', but a switched model should still be captured everywhere).
     if (body.model) store.setModel(body.session, body.model);
@@ -321,7 +395,7 @@ async function handleApi(req, res, pathname, query) {
   // card back rather than echoing that. The hook ignores the body either way.
   if (method === 'POST' && pathname === '/api/hook/session-end') {
     const body = await readBody(req);
-    if (!body.session) return sendJson(res, 400, { error: 'session required' });
+    if (!sessionOf(body)) return sendJson(res, 400, { error: 'session required' });
     store.markSessionEnded(body.session);
     usage.maybeRefresh();
     return sendJson(res, 200, { card: store.getCard(body.session) });
@@ -359,17 +433,27 @@ async function handleApi(req, res, pathname, query) {
       const columns = store.listColumns();
       if ('columns' in hb) {
         const keys = Array.isArray(hb.columns) && hb.columns.every((k) => typeof k === 'string')
-          ? settings.cleanColumnKeys(hb.columns)
+          ? settingsLib.cleanColumnKeys(hb.columns)
           : null;
         if (keys === null) return sendJson(res, 400, { error: 'hibearnate.columns must be an array of column keys' });
         next.columns = hibearnate.watchedColumns(keys, columns);
       }
       if ('freshMinutes' in hb) {
-        const fresh = settings.cleanFreshMinutes(hb.freshMinutes);
+        const fresh = settingsLib.cleanFreshMinutes(hb.freshMinutes);
         if (fresh === null) return sendJson(res, 400, { error: 'hibearnate.freshMinutes must be an object of column key to minutes' });
         next.freshMinutes = onlyColumns(fresh, columns);
       }
       body.hibearnate = next;
+    }
+    // The frame rule's allowlist goes into a response header word for word, so
+    // a POST with one bad entry is refused whole, with the entry named, rather
+    // than saved with that entry quietly dropped (which is what a load of a
+    // hand-edited file does; see framingPatchError in lib/settings.js). The
+    // next response after a save carries the new rule: securityHeaders() reads
+    // the setting per response.
+    if ('framing' in body) {
+      const framingError = settingsLib.framingPatchError(body.framing);
+      if (framingError) return sendJson(res, 400, { error: framingError, field: 'framing' });
     }
     const merged = settings.updateSettings(body);
     applyUsagePollTimer();
@@ -580,17 +664,76 @@ function sseBroadcast(payload) {
   }
 }
 
-store.on('change', () => sseBroadcast('event: changed\ndata: {}\n\n'));
-// The same event for the Issues tab: refresh() refetches the board (for the
-// tab count) and, on that tab, the list. One event type keeps the leader
-// election in public/app.js untouched.
-issueStore.on('change', () => sseBroadcast('event: changed\ndata: {}\n\n'));
-setInterval(() => sseBroadcast(':hb\n\n'), 25000).unref();
+// ---------- security headers ----------
 
-const server = http.createServer((req, res) => {
+// Sent on every response, static and API alike, and built per response from
+// the current settings, so a change to the frame setting applies to the next
+// request without a restart.
+//
+// The write gate (lib/origin.js) decides which requests may change the board;
+// frame-ancestors decides which pages may show the dashboard in a frame. The
+// two are separate questions, and the gate cannot answer the second. By
+// default no page may ('none', plus X-Frame-Options:
+// DENY for a browser that predates frame-ancestors). With the frame setting on
+// (settings.framing), the dashboard itself and the allowlist may, and
+// X-Frame-Options is left out: it has no allowlist form, and a DENY there
+// would override the policy in a browser that reads both. Each allowlist entry
+// is checked again here (frameSourceError) even though the settings store
+// already cleaned it on load and refused it on save: the value goes into a
+// header, and a CR or LF in one makes setHeader() throw on every request.
+//
+// The rest of the policy is a second layer behind how app.js already builds
+// the page (el() and textContent, no markup from data): script-src 'self'
+// means that even markup that did get in could not run script, load one from
+// elsewhere, or send data out (connect-src). 'unsafe-inline' in style-src is
+// for style ATTRIBUTES only, which el() uses for column colors and meter
+// widths, and data: in img-src is the favicon. So: no inline <script>, no
+// onclick="…" attribute, and no resource from another origin, unless the
+// policy is widened on purpose.
+//
+// nosniff keeps a JSON answer from being read as any other type, and
+// Cross-Origin-Resource-Policy: same-origin tells the browser not to hand any
+// of these responses to a document on another origin as a subresource.
+const BASE_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
+// The headers for one response. `framing` is settings.framing; anything
+// other than { allow: true, ... } blocks every frame.
+function securityHeaders(framing) {
+  const allow = !!framing && framing.allow === true;
+  const sources = allow && Array.isArray(framing.sources)
+    ? framing.sources.filter((s) => settingsLib.frameSourceError(s) === null)
+    : [];
+  const headers = {
+    'Content-Security-Policy': BASE_POLICY + '; frame-ancestors ' +
+      (allow ? ["'self'"].concat(sources).join(' ') : "'none'"),
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Referrer-Policy': 'no-referrer',
+  };
+  if (!allow) headers['X-Frame-Options'] = 'DENY';
+  return headers;
+}
+
+function route(req, res) {
+  const headers = securityHeaders(settings.getSettings().framing);
+  for (const name of Object.keys(headers)) res.setHeader(name, headers[name]);
   const parsed = url.parse(req.url, true);
-  const pathname = parsed.pathname;
+  // url.parse() answers a null pathname for a target with no path at all.
+  const pathname = parsed.pathname || '/';
   if (req.method === 'GET' && pathname === '/api/events') {
+    // The stream is a read like any other, so it gets the read's check (a
+    // loopback Host). It used to return before handleApi(), where that check
+    // lives, so it was the one API read without it. It only ever says
+    // "changed", but that is still a live record of when sessions are active.
+    if (!origin.allowsRequest('GET', req, boundPort)) return sendJson(res, 403, { error: 'forbidden' });
     return handleEvents(req, res); // long-lived stream; never goes via sendJson
   }
   if (pathname.startsWith('/api/')) {
@@ -601,35 +744,145 @@ const server = http.createServer((req, res) => {
     return;
   }
   serveStatic(req, res, pathname);
-});
+}
 
-const PORT = config.resolvePort();
-
-server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    // Another instance already owns the port — that's fine, exit quietly.
-    // eslint-disable-next-line no-console
-    console.error('[server] port ' + PORT + ' in use; assuming another instance is running.');
-    process.exit(0);
+// The try/catch is the point. handleApi() is async, so a throw inside it is a
+// rejected promise and a 500. Everything else in route() runs synchronously
+// inside the listener, and some calls there report bad input by throwing
+// rather than by returning an error. The catch turns any such throw into a
+// 400 for that one request. Keep any new synchronous work in route(), inside
+// this.
+//
+// The 400 carries the strict headers (securityHeaders(null)), since the throw
+// may have come before route() set any.
+function listener(req, res) {
+  try {
+    route(req, res);
+  } catch (err) {
+    // The same 400 answers a bug in a route, so log it: otherwise a server
+    // fault reads as a client mistake and leaves nothing in server.log.
+    console.error('[server] request failed: ' + ((err && err.message) || err));
+    try {
+      if (!res.headersSent) {
+        res.writeHead(400, Object.assign(securityHeaders(null), {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        }));
+        res.end('Bad request');
+      } else {
+        // Headers already went out (an event stream, say): a text body would
+        // land inside that response, so close it as it is.
+        res.end();
+      }
+    } catch (__) { /* the socket is gone; nothing left to answer */ }
   }
-  // eslint-disable-next-line no-console
-  console.error('[server] error: ' + err.message);
-  process.exit(1);
-});
+}
 
-server.listen(PORT, config.HOST, () => {
-  try { fs.writeFileSync(config.pidFile, String(process.pid)); } catch (_) { /* ignore */ }
-  // eslint-disable-next-line no-console
-  console.log('[server] Claude status dashboard on ' + config.baseUrl() + ' (pid ' + process.pid + ')');
-  // Backfill GitHub/remote links for cards created before this feature
-  // existed. Async and sequential, AFTER listen: the sync version could stall
-  // startup ~2.5s per project.
-  setImmediate(backfillRepoUrls);
-  setImmediate(drainPendingEnds);
+// ---------- the server ----------
+
+let server = null;
+// Intervals createServer() and the background work started, so close() can
+// clear them and a test process is left with none running.
+let timers = [];
+// Bumped by close(). Work that outlives a request (a repo lookup, the startup
+// backfill and drain) records the value when it starts and writes nothing if
+// it has changed: otherwise a lookup that resolved after close() would read
+// the module's `store`, which a later createServer() has rebound, and write
+// one instance's link into another instance's board.
+let generation = 0;
+
+// Build the server and bind the collaborators the routes read. Options, each
+// defaulting to the real module or a new instance of it:
+//
+//   store        a Store (lib/store.js)
+//   issueStore   an IssueStore (lib/issues.js)
+//   settings     { getSettings, updateSettings } (lib/settings.js; a test
+//                passes settingsLib.createSettingsStore(null), which never
+//                touches the disk)
+//   usage        { maybeRefresh, getSnapshot, fetchUsage, MIN_INTERVAL_MS }
+//   repo         { webUrl, webUrlAsync }
+//   skipPrompts  { hasPendingSkip }
+//   background   false turns off the busy lease, the pending-end drain, the
+//                repo-link backfill, the watched-column prune and the usage
+//                poll. Default true.
+//
+// Returns { server, store, issueStore, listen(port, host, cb), close(cb) }.
+// One server per process: the routes read module bindings, so a second call
+// before close() throws rather than rebind them under the first.
+function createServer(opts) {
+  const o = opts || {};
+  if (server) throw new Error('createServer(): this process already has a server; close() it first');
+  store = o.store || new Store();
+  issueStore = o.issueStore || new issues.IssueStore();
+  settings = o.settings || settingsLib;
+  // Required here, not at the top of the file: lib/usage.js reads
+  // data/usage.json as it loads, and a test that passes a stand-in must not.
+  usage = o.usage || require('./lib/usage');
+  repo = o.repo || require('./lib/repo');
+  skipPrompts = o.skipPrompts || require('./lib/skip-prompts');
+  runBackground = o.background !== false;
+
+  const changed = () => sseBroadcast('event: changed\ndata: {}\n\n');
+  store.on('change', changed);
+  // The same event for the Issues tab: refresh() refetches the board (for the
+  // tab count) and, on that tab, the list. One event type keeps the leader
+  // election in public/app.js untouched.
+  issueStore.on('change', changed);
+  timers.push(setInterval(() => sseBroadcast(':hb\n\n'), 25000).unref());
+
+  const srv = http.createServer(listener);
+  server = srv;
+  srv.on('listening', () => {
+    const addr = srv.address();
+    boundPort = addr && typeof addr === 'object' ? addr.port : null;
+  });
+
+  // `cb` runs before the background work starts, which is the order the
+  // listen callback has always had: the pid file and the log line first.
+  function listen(port, host, cb) {
+    srv.listen(port, host, () => {
+      if (cb) cb();
+      if (runBackground) startBackground();
+    });
+    return srv;
+  }
+
+  function close(cb) {
+    for (const t of timers) clearInterval(t);
+    timers = [];
+    if (usagePollTimer) { clearInterval(usagePollTimer); usagePollTimer = null; }
+    try { if (busyLease && busyLease.held) busyLease.release(); } catch (_) { /* ignore */ }
+    busyLease = null;
+    for (const res of sseClients) { try { res.end(); } catch (_) { /* ignore */ } }
+    sseClients.clear();
+    store.removeListener('change', changed);
+    issueStore.removeListener('change', changed);
+    srv.close(cb);
+    // An idle keep-alive socket would otherwise hold close() open until it
+    // times out. Node 18.2 and later.
+    if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections();
+    server = null;
+    boundPort = null;
+    runBackground = false;
+    generation++;
+  }
+
+  return { server: srv, store: store, issueStore: issueStore, listen: listen, close: close };
+}
+
+// The work a real server starts once it is listening. Backfill GitHub/remote
+// links for cards created before that feature existed: async and sequential,
+// AFTER listen, because the sync version could stall startup ~2.5s per
+// project.
+function startBackground() {
+  const gen = generation;
+  setImmediate(() => { if (gen === generation) backfillRepoUrls(); });
+  setImmediate(() => { if (gen === generation) drainPendingEnds(); });
   applyUsagePollTimer();
   pruneWatchedColumns();
   startBusyLease();
-});
+  timers.push(setInterval(drainPendingEnds, 60 * 1000).unref());
+}
 
 // Tell Hibearnate whether any session is busy (issue #36 — see
 // lib/hibearnate.js). Built only once listen() succeeds, and named after the
@@ -697,10 +950,12 @@ function startBusyLease() {
   if (!dir || !name) return;
   busyLease = new hibearnate.Lease({ dir: dir, name: name });
   syncBusyLease(true);
+  // syncBusyLease() no-ops once close() has cleared busyLease, so this
+  // listener needs no removal of its own.
   store.on('change', () => syncBusyLease(false));
   // The timer is also what notices a card going stale (FRESH_MS) with no
   // board write to announce it.
-  setInterval(() => syncBusyLease(true), hibearnate.RENEW_MS).unref();
+  timers.push(setInterval(() => syncBusyLease(true), hibearnate.RENEW_MS).unref());
 }
 
 // Apply the SessionEnd markers hooks left while this server was down (issue
@@ -708,7 +963,10 @@ function startBusyLease() {
 // when they are written; and on an interval as well, because a hook can find
 // the port closed in the second before a starting server binds it, and that
 // marker would otherwise wait for the next restart. A readdir of a directory
-// that is almost always empty is cheap enough to run every minute.
+// that is almost always empty is cheap enough to run every minute. Both are
+// started by startBackground(), so only after listen() succeeds: an instance
+// that loses the port race never drains (its board is a stale snapshot, and
+// flushSync() would write it).
 //
 // flushSync() is the persist step: markSessionEnded() only schedules the
 // debounced save, and drain() deletes a marker only once the board holding
@@ -723,33 +981,41 @@ function drainPendingEnds() {
       () => store.flushSync());
   } catch (_) { /* best effort */ }
 }
-setInterval(drainPendingEnds, 60 * 1000).unref();
 
 async function backfillRepoUrls() {
-  for (const card of store.listCards(null)) {
+  const gen = generation;
+  const s = store;
+  for (const card of s.listCards(null)) {
+    if (gen !== generation) return; // closed while the backfill ran
     if (!card.project || card.repoUrl) continue;
     try {
       const link = await repo.webUrlAsync(card.project);
-      if (link) store.setRepoUrl(card.id, link);
+      if (link && gen === generation) s.setRepoUrl(card.id, link);
     } catch (_) { /* best effort */ }
   }
 }
 
-// Fire-and-forget: re-read a resumed card's git remote and update its link if
-// the remote changed. Never awaited by the request, so a slow or missing git
+// Fire-and-forget: read a card's git remote and fill its link, or update it if
+// the remote changed. Runs for a new card (its first link) and a resumed one
+// alike. Never awaited by the request, so a slow or missing git
 // costs the hook nothing; repo.webUrlAsync's short-lived cache and shared
 // in-flight read keep a burst of prompts to one spawn.
 function refreshCardRepo(id, project) {
+  const gen = generation;
+  const s = store;
   repo.webUrlAsync(project)
-    .then((link) => { if (link) store.refreshRepoUrl(id, link); })
+    .then((link) => { if (link && gen === generation) s.refreshRepoUrl(id, link); })
     .catch(() => { /* best effort */ });
 }
 
 // Optional background polling of the usage endpoint — an opt-in setting,
-// off by default (the hook-triggered refresh covers active use).
+// off by default (the hook-triggered refresh covers active use). A server
+// built with background: false never starts the timer, even when a settings
+// POST turns the poll on.
 let usagePollTimer = null;
 function applyUsagePollTimer() {
   if (usagePollTimer) { clearInterval(usagePollTimer); usagePollTimer = null; }
+  if (!runBackground) return;
   const poll = settings.getSettings().usagePoll;
   if (!poll.enabled) return;
   const interval = Math.max(poll.intervalMs, usage.MIN_INTERVAL_MS);
@@ -764,28 +1030,63 @@ function shutdown() {
   try { server.close(); } catch (_) { /* ignore */ }
   process.exit(0);
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
-// Last-resort flushes: 'exit' (must stay synchronous) covers plain
-// process.exit paths, and an uncaught throw shouldn't lose the debounce
-// window. Only flush when a save is actually pending — an instance exiting on
-// EADDRINUSE loaded a snapshot another process has since moved past, and an
-// unconditional flush would clobber the owner's newer file.
-process.on('exit', () => {
-  try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
-  // flushSync() writes only when a save is pending, so an EADDRINUSE loser
-  // never overwrites the owner's issues file either.
-  try { issueStore.flushSync(); } catch (_) { /* ignore */ }
-  // shutdown() and the uncaught handler both end in process.exit(), so this
-  // one release covers them. An EADDRINUSE instance has no lease to release,
-  // and a lease that was never written is left alone. A kill that skips
-  // 'exit' needs nothing, because the lease runs out alone.
-  try { if (busyLease && busyLease.held) busyLease.release(); } catch (_) { /* ignore */ }
-});
-process.on('uncaughtException', (err) => {
-  // eslint-disable-next-line no-console
-  console.error('[server] uncaught: ' + ((err && err.stack) || err));
-  try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
-  try { issueStore.flushSync(); } catch (_) { /* ignore */ }
-  process.exit(1);
-});
+
+// `node server.js`: the real stores, the configured port, and the process
+// handlers. Everything a test must not get lives here and not in
+// createServer(): the pid file, the exit on EADDRINUSE, and the signal, exit
+// and uncaughtException handlers, which would otherwise end or flush a test
+// runner's process.
+function main() {
+  const app = createServer();
+  const PORT = config.resolvePort();
+
+  app.server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      // Another instance already owns the port — that's fine, exit quietly.
+      // eslint-disable-next-line no-console
+      console.error('[server] port ' + PORT + ' in use; assuming another instance is running.');
+      process.exit(0);
+    }
+    // eslint-disable-next-line no-console
+    console.error('[server] error: ' + err.message);
+    process.exit(1);
+  });
+
+  app.listen(PORT, config.HOST, () => {
+    try { fs.writeFileSync(config.pidFile, String(process.pid)); } catch (_) { /* ignore */ }
+    // eslint-disable-next-line no-console
+    console.log('[server] Claude status dashboard on ' + config.baseUrl() + ' (pid ' + process.pid + ')');
+  });
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  // Last-resort flushes: 'exit' (must stay synchronous) covers plain
+  // process.exit paths, and an uncaught throw shouldn't lose the debounce
+  // window. Only flush when a save is actually pending — an instance exiting on
+  // EADDRINUSE loaded a snapshot another process has since moved past, and an
+  // unconditional flush would clobber the owner's newer file.
+  process.on('exit', () => {
+    try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
+    // flushSync() writes only when a save is pending, so an EADDRINUSE loser
+    // never overwrites the owner's issues file either.
+    try { issueStore.flushSync(); } catch (_) { /* ignore */ }
+    // shutdown() and the uncaught handler both end in process.exit(), so this
+    // one release covers them. An EADDRINUSE instance has no lease to release,
+    // and a lease that was never written is left alone. A kill that skips
+    // 'exit' needs nothing, because the lease runs out alone.
+    try { if (busyLease && busyLease.held) busyLease.release(); } catch (_) { /* ignore */ }
+  });
+  // The listener's try/catch keeps a request from getting here; this is for
+  // a throw from a timer or an event handler.
+  process.on('uncaughtException', (err) => {
+    // eslint-disable-next-line no-console
+    console.error('[server] uncaught: ' + ((err && err.stack) || err));
+    try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
+    try { issueStore.flushSync(); } catch (_) { /* ignore */ }
+    process.exit(1);
+  });
+}
+
+if (require.main === module) main();
+
+module.exports = { createServer, securityHeaders };

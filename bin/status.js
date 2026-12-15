@@ -40,6 +40,7 @@ const { normalizePath } = require('../lib/store');
 const transcript = require('../lib/transcript');
 const skipPrompts = require('../lib/skip-prompts');
 const pendingEnds = require('../lib/pending-ends');
+const logRotate = require('../lib/log-rotate');
 
 // ---------- tiny HTTP client ----------
 
@@ -84,6 +85,9 @@ async function ensureServer() {
   // Spawn detached so it outlives this short-lived hook/CLI process.
   try {
     if (!fs.existsSync(config.DATA_DIR)) fs.mkdirSync(config.DATA_DIR, { recursive: true });
+    // Rotate before the open, while no server holds the file (lib/log-rotate.js).
+    // rotate() never throws, so a log problem cannot stop the spawn.
+    logRotate.rotate(config.logFile);
     const out = fs.openSync(config.logFile, 'a');
     const child = spawn(process.execPath, [config.serverPath], {
       detached: true,
@@ -242,13 +246,13 @@ async function hookUserPrompt() {
 
   await ensureServer();
   if (session) {
-    // Best-effort model read (may be empty on a session's very first prompt,
-    // before any assistant line exists — hook-stop backfills it).
-    const model = transcript.lastAssistantModel(input.transcript_path);
-    // Title/slug/branch from the transcript. The ai-title only exists after
-    // the first assistant turn, so hook-stop is the reliable carrier; empty
-    // values never clobber stored ones server-side.
-    const meta = transcript.sessionMeta(input.transcript_path);
+    // One backward read of the transcript serves both answers (see
+    // lib/transcript.js). The model may be empty on a session's very first
+    // prompt, before any assistant line exists — hook-stop backfills it.
+    // Title/slug/branch: the ai-title only exists after the first assistant
+    // turn, so hook-stop is the reliable carrier; empty values never clobber
+    // stored ones server-side.
+    const { model, meta } = transcript.summarize(input.transcript_path);
     await request('POST', '/api/cards', {
       session, project: cwd, source: 'prompt', model,
       aiTitle: meta.aiTitle, slug: meta.slug, gitBranch: meta.gitBranch,
@@ -286,9 +290,8 @@ async function hookStop() {
   await ensureServer();
   const session = input.session_id;
   if (session) {
-    const leftOff = transcript.lastAssistantText(input.transcript_path, 280);
-    const model = transcript.lastAssistantModel(input.transcript_path);
-    const meta = transcript.sessionMeta(input.transcript_path);
+    // One read of the transcript for all three (see lib/transcript.js).
+    const { lastText: leftOff, model, meta } = transcript.summarize(input.transcript_path, 280);
     await request('POST', '/api/hook/stop', {
       session, leftOff, model,
       aiTitle: meta.aiTitle, slug: meta.slug, gitBranch: meta.gitBranch,

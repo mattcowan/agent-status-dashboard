@@ -53,12 +53,28 @@ the feature works.
 
 ```
 server.js            HTTP server: REST API + static UI + SSE. Small enough to
-                     read end to end before changing a route.
+                     read end to end before changing a route. Exports
+                     createServer() for the route tests; main() (the pid
+                     file, the port, the process handlers) runs only under
+                     `node server.js`.
 lib/config.js        port/paths resolution (PORT env, data/server.port)
 lib/store.js         the whole data model: in-memory board, debounced atomic
                      save, column logic, project roll-ups. The big one.
+                     Per-card limits (history 200, externalEdits 100,
+                     headline 300, body 20,000, leftOff, edit path, column
+                     label) are named constants at the top, exported as
+                     LIMITS, and stated in the README's "Size limits". A
+                     card loaded from an older file is never trimmed on
+                     load, only on its next write to that field.
 lib/transcript.js    extractors over Claude Code transcripts (.jsonl):
-                     last assistant message, model, ai-title, slug, git branch
+                     last assistant message, model, ai-title, slug, git
+                     branch. summarize() gets all of them from ONE backward,
+                     chunked read that stops when every answer is found;
+                     test/transcript.test.js keeps the old full-read
+                     versions as the reference the results must equal.
+lib/log-rotate.js    rotates data/server.log to server.log.1 at 1 MB, run by
+                     ensureServer() before it opens the log for the spawn.
+                     Never throws: a hook must not fail over a log.
 lib/usage.js         usage-limits fetch + tolerant normalizer (undocumented API)
 lib/settings.js      server-side settings (data/settings.json)
 lib/skip-prompts.js  the skip list — commands that don't earn a card
@@ -68,7 +84,12 @@ lib/repo.js          resolves a folder's git remote to the GitHub URL the
                      30 s, not for the server's lifetime (issue #29): a
                      resumed card is refreshed in the background against
                      its STORED folder (Store.refreshRepoUrl), and a failed
-                     git read never clears a stored link.
+                     git read never clears a stored link. A NEW card gets
+                     its link the same background way: the request path
+                     never calls the synchronous webUrl(), because
+                     execFileSync would hold the event loop. The cache
+                     evicts expired entries on write and caps at
+                     MAX_ENTRIES.
 lib/project-meta.js  validation for the Projects view's edit dialog (name,
                      repo link, other links, keywords, note). The store
                      keeps the edits in data/projects.json and overlays them
@@ -226,9 +247,22 @@ npm test                           # node --test over test/
   property in any new suite. The option covers `Store` only: `lib/settings.js`,
   `lib/pending-ends.js` and `lib/skip-prompts.js` have their own `data/` paths,
   so a suite that uses them must point them at a temp folder or a stand-in.
-- `lib/origin.js` is a pure function of two headers precisely so the gate can
-  be tested without binding a port. Keep new security decisions equally
-  testable.
+- **Route tests** go through `createServer()` from `server.js`:
+  `test/server-routes.test.js` is the pattern. Requiring `server.js` starts
+  nothing; `node server.js` runs `main()` only because it is the entry point
+  (`require.main === module`). `createServer(opts)` takes stand-ins for every
+  collaborator that touches the disk or the network (`store`, `issueStore`,
+  `settings` — use `settingsLib.createSettingsStore(null)`, which never
+  writes — `usage`, `repo`, `skipPrompts`), and `background: false` turns off
+  the Hibearnate lease, the pending-end drain, the repo-link backfill, the
+  watched-column prune and the usage poll. Listen on port `0`, and call
+  `close()` in `after`: it clears every interval the server started. The pid
+  file, the `EADDRINUSE` exit and the process handlers live in `main()`, so a
+  test never gets them. One server per process: the routes read module
+  bindings, so a second `createServer()` before `close()` throws.
+- `lib/origin.js` is a pure function of two headers and a port precisely so
+  the gate can be tested without binding a port. Keep new security decisions
+  equally testable.
 
 ### Working on a live system
 
@@ -337,6 +371,67 @@ be covered the day it is added.
 
 `open-folder` keeps an extra restriction on top: the path comes only from a
 stored card record, never from the request body.
+
+**The gate compares against the bound port.** `server.js` passes
+`server.address().port`, taken on `'listening'`, as the third argument of
+`allowsRequest()`. `lib/origin.js` no longer reads `config.resolvePort()`
+itself: that read `PORT` or `data/server.port` on every request, so an edit to
+the file under a running server made every browser write fail with a 403. With
+no usable port the gate refuses any request that has an `Origin`, which is the
+safe way for a missing argument to fail (the CLI sends none).
+
+Two things sit beside the gate in `server.js`, in `route()` and `listener()`,
+and cover what the gate does not:
+
+- **`securityHeaders()` goes on every response**, built per response from the
+  current settings. The gate decides which requests may change the board;
+  `frame-ancestors` decides which pages may show the dashboard in a frame. The
+  gate cannot answer the second question. It is a setting (`settings.framing`,
+  ⚙ Settings → Frames):
+  - **Off (the default):** `frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+  - **On:** `frame-ancestors 'self'` plus the allowlist (default
+    `vscode-webview:`, `http://127.0.0.1:*`, `http://localhost:*`, which is
+    what VS Code's Simple Browser and a local tool page need), and **no**
+    `X-Frame-Options`: it has no allowlist form, and `DENY` would override the
+    policy in a browser that reads both.
+
+  Every allowlist entry is written into a header, so `lib/settings.js` checks
+  each one against a whitelist grammar (`frameSourceError()`: a CSP
+  scheme-source or host-source, at most 200 characters, no whitespace, `;`,
+  `,`, quote, backslash or control character). A POST with a bad entry is
+  refused whole with a 400 that names the entry (`framingPatchError()`); a
+  hand-edited file has bad entries dropped on load (the `CLEANERS` entry), and
+  a stored `allow` that is not a boolean reads as off. `securityHeaders()`
+  filters the list once more at use: a CR or LF in a header value makes
+  `setHeader()` throw, and that would turn every response into a 400.
+
+  The rest of the policy is `script-src 'self'` with no `'unsafe-inline'` for
+  scripts, so **do not add an inline `<script>`, an `onclick="…"` attribute,
+  or a resource from another origin**. The browser blocks it, silently unless
+  the console is open. Style *attributes* (what `el()` writes) are allowed by
+  `'unsafe-inline'` in `style-src`, and `data:` in `img-src` is the favicon; a
+  new external font, image or stylesheet needs the policy widened on purpose.
+  The other headers are `X-Content-Type-Options: nosniff`,
+  `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy:
+  no-referrer`.
+- **The request listener is wrapped in a `try/catch`.** `handleApi()` is async,
+  so its throws are rejected promises and 500s. The rest of `route()` runs
+  synchronously inside the listener, and some calls there report bad input by
+  throwing rather than by returning an error. The catch answers `400` with the
+  strict headers for that one request. Keep new synchronous work in `route()`,
+  inside that wrapper.
+
+`/api/events` is checked as a read (loopback `Host`) before the stream opens.
+It used to return before `handleApi()`, where that check lives.
+
+`readBody()` always resolves to a plain object. JSON that parses to `null`, a
+string, a number or an array reads as `{}`, so a route can take fields off the
+body without a type check of its own — but each *field* is still whatever the
+caller sent. Check a field's type before it becomes a key, a path or an
+argument: `sessionOf()` requires a non-empty string for the session id on every
+route that reads one, and `POST /api/cards` stores a non-string `project` as
+`''`. The body is decoded with `req.setEncoding('utf8')`, so a multi-byte
+character split across two TCP chunks arrives whole.
 
 ### Hooks and the skip list
 

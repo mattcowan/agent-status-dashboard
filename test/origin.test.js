@@ -10,13 +10,13 @@
 // altogether and its body still parses as JSON on the way in, which reached
 // DELETE /api/cards/:id and /api/archive-done among others.
 //
-// The gate is a pure function of two request headers, which is why it lives in
-// its own module: server.js binds a port at import and lib/store.js writes to a
-// fixed data directory, so the real HTTP path cannot be exercised against a
-// throwaway board. Everything below is the decision itself, not the transport.
+// The gate is a pure function of two request headers and the server's bound
+// port, which is why it lives in its own module. Everything below is the
+// decision itself; test/server-routes.test.js covers the transport.
 //
-// A port is passed explicitly throughout so nothing depends on this machine's
-// data/server.port or a PORT environment variable.
+// A port is passed explicitly throughout, as server.js passes the port its
+// socket bound, so nothing depends on this machine's data/server.port or a
+// PORT environment variable.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -178,16 +178,33 @@ test('a malformed request object does not throw its way past the gate', () => {
   assert.equal(origin.allowsWrite(null, PORT), false, 'no request at all');
 });
 
-// ---------- the port is read from config when not passed ----------
+// ---------- the port is the bound one, and only ever passed in ----------
 
-test('the port defaults to the configured one', () => {
-  // server.js calls these with one argument. The explicit-port form used
-  // throughout this file must not be the only one that works.
-  const configured = require('../lib/config').resolvePort();
-  const good = req({ origin: 'http://127.0.0.1:' + configured, host: '127.0.0.1' });
-  assert.equal(origin.isTrustedOrigin(good), true);
-  assert.equal(origin.allowsWrite(good), true);
+// This test used to pin the opposite: with no port argument the gate read
+// config.resolvePort(), on every request. The intent is unchanged (the page's
+// own origin passes); the port now comes from the bound socket, so a missing
+// one is a caller's mistake, and it must fail closed rather than fall back to
+// a file that can change under a running server.
+test('with no usable port, only a caller with no Origin gets through', () => {
+  const page = req({ origin: 'http://127.0.0.1:' + PORT, host: HOST });
+  for (const port of [undefined, null, 0, -1, 65536, 4787.5, '4787', NaN]) {
+    assert.equal(origin.isTrustedOrigin(page, port), false, String(port));
+    assert.equal(origin.allowsWrite(page, port), false, String(port));
+  }
+  assert.equal(origin.allowsWrite(req({ host: HOST })), true, 'the CLI still writes');
+  assert.equal(origin.allowsRequest('GET', page), true, 'a read never needed the port');
+});
 
-  const bad = req({ origin: 'http://127.0.0.1:' + (configured + 1), host: '127.0.0.1' });
-  assert.equal(origin.isTrustedOrigin(bad), false);
+test('the gate does not read the configured port', () => {
+  // A PORT variable that names the page's port must not stand in for the
+  // argument: the answer is a function of the arguments alone.
+  const saved = process.env.PORT;
+  process.env.PORT = String(PORT);
+  try {
+    const page = req({ origin: 'http://127.0.0.1:' + PORT, host: HOST });
+    assert.equal(origin.isTrustedOrigin(page), false);
+    assert.equal(origin.isTrustedOrigin(page, PORT), true);
+  } finally {
+    if (saved === undefined) delete process.env.PORT; else process.env.PORT = saved;
+  }
 });

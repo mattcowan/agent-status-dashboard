@@ -280,12 +280,13 @@ that happens, the card is created on the first real prompt and flagged:
 Without the flag, `createdAt` would quietly understate the session's real age.
 
 Mechanically: each skipped prompt writes a small marker under
-`data/skipped-sessions/<session-id>.json` (one file per session, so concurrent
-sessions can't race); the first non-skipped prompt consumes it and passes the
-count along on the card-creation POST. Markers for sessions that never came back
-are swept after 7 days. The flag is only applied when that POST is what *creates*
-the card — running `/git-commit-message` midway through an established session is
-routine and gets no *started late* badge. It does get a command tag, below.
+`data/skipped-sessions/<sha256 of the session id>.json` (one file per session,
+so concurrent sessions can't race); the first non-skipped prompt consumes it and
+passes the count along on the card-creation POST. Markers for sessions that
+never came back are swept after 7 days. The flag is only applied when that POST
+is what *creates* the card — running `/git-commit-message` midway through an
+established session is routine and gets no *started late* badge. It does get a
+command tag, below.
 
 ### Command tags — which sessions ran a skipped command
 
@@ -378,11 +379,15 @@ and the % text, which carry the same meaning without relying on hue.
   in the strip says the same); failures degrade to a stale/error note, never a
   crash. A response the normalizer doesn't recognize is dumped to
   `data/usage-last-raw.json` so `lib/usage.js` can be recalibrated against it.
+- **Redirects:** the request carries your token, so it does not follow a
+  redirect. If the endpoint answers with a redirect, the strip shows "usage
+  endpoint redirected" and keeps the last values.
 - **When it refreshes:** whenever a session pings the dashboard (throttled to
   once per 5 min), or via the strip's **↻** button (30s floor). Background
   polling on a timer exists but is **off by default** — enable it in
   **⚙ Settings** (topbar, or the strip's **⚙**). Settings are saved on the
-  server in `data/settings.json`.
+  server in `data/settings.json`. The server keeps the poll interval between
+  5 minutes and 24 hours, also for a value written into that file by hand.
 - If the token has expired, the strip says so; opening any Claude Code session
   refreshes it.
 - The strip has three links. They open in a new tab:
@@ -490,7 +495,9 @@ directory** in its tooltip. Clicking it opens a small menu with the path in full
 plus three actions:
 
 - **📂 Open in Explorer** — `POST /api/cards/:id/open-folder`. The server (same
-  machine) shells out to `explorer.exe` (`open` on macOS, `xdg-open` on Linux).
+  machine) shells out to `explorer.exe` (`open -R` on macOS, `xdg-open` on
+  Linux). On macOS, Finder shows the folder selected in its parent folder.
+  `open -R` never starts a program, also when the folder is an app bundle.
   A browser cannot navigate from an `http://` page to a `file://` URL, so this
   round trip is the only reliable way to open the real folder window.
 - **🧩 Open in VS Code** — a plain `vscode://file/…?windowId=_blank` link. Custom
@@ -523,6 +530,85 @@ parses as JSON. Losing a card is not less bad than opening a folder.
 open-folder keeps its extra restriction on top of the gate: the path comes only
 from the card record, never from the request body, so it can only ever open a
 folder already on the board.
+
+The gate compares the `Origin` with the port that the server listens on. It
+does not read `data/server.port` again for each request. If that file changes
+while the server runs, browser writes continue to work.
+
+**A read is checked too.** A `GET` on the API must carry a loopback `Host`. The
+live event stream (`/api/events`) has the same check. A DNS-rebinding page
+fails it, so that page cannot read the board or the Issues list.
+
+**Every response carries security headers.**
+
+- `Content-Security-Policy`. The policy permits scripts, style sheets and
+  connections from the dashboard's own origin only. The page has no inline
+  script. The policy also permits inline styles (`'unsafe-inline'` in
+  `style-src`), because the board sets `style` attributes on its elements.
+- A frame rule. By default, the policy has `frame-ancestors 'none'`, and the
+  response also has `X-Frame-Options: DENY`. No other page can show the
+  dashboard in a frame. To change this, see
+  [Show the dashboard in a frame](#show-the-dashboard-in-a-frame).
+- `X-Content-Type-Options: nosniff` and
+  `Cross-Origin-Resource-Policy: same-origin`. Another origin cannot use an
+  API response as a script or an image.
+- `Referrer-Policy: no-referrer`.
+
+**Request errors cost one request.** If an error occurs while the server reads
+a request (before any asynchronous work starts), the server sends `400` and
+writes the error to its error output (`data/server.log` when the CLI starts the
+server). A missing file still gets `404`, and an
+error in an API route after that point gets `500`. In each case, the server
+does not stop.
+
+**Request bodies are checked.** A body that is not a JSON object (`null`, a
+string, a number or a list) counts as an empty object. A route that needs a
+field then sends `400`, because the field is missing. A route that needs no
+field, such as `POST /api/archive-done`, works as before. A session id must be
+a non-empty string. A project folder that is not a string is stored as no
+folder.
+
+### Show the dashboard in a frame
+
+By default, no other page can show the dashboard in a frame. VS Code's Simple
+Browser shows each page in a frame, so the dashboard does not load there
+until you change this setting.
+
+1. Open **⚙ Settings**.
+2. Under **Frames**, tick **Let other pages show the dashboard in a frame**.
+3. Optional: edit **Pages that can show it, one per line**.
+4. Select **Save**.
+
+The new rule applies to the next response. You do not have to restart the
+server.
+
+When the setting is on, the frame rule is `frame-ancestors 'self'` followed by
+the list, and the response has no `X-Frame-Options` header. The default list
+is:
+
+- `vscode-webview:` (VS Code's Simple Browser)
+- `http://127.0.0.1:*` and `http://localhost:*` (a local page on any port)
+
+Each line must be a scheme, such as `vscode-webview:`, or an origin, such as
+`https://tools.example.com` or `http://127.0.0.1:*`. A line can have at most
+200 characters, and the list can have at most 20 lines. The server refuses a
+line that has a space, a quote, a backslash, `;`, `,` or a control character.
+It also refuses a line that lets every site show the dashboard: `*`, `http:`,
+`https:`, `ws:`, `wss:`, an origin whose host is only `*`, such as
+`https://*`, or `*.` with one label after it, such as `*.com`. A line such as
+`https://*.example.com` names one domain, so it is accepted. The server also
+accepts a line such as `*.co.uk`, because it cannot tell a public suffix with
+two labels from a domain. Do not add such a line. The server also
+refuses `data:`, `blob:`, `filesystem:` and `javascript:`, because these
+cannot name a page. It refuses a line with a path, such as
+`http://localhost:3000/tools/`, because a frame rule matches only the origin
+of the page. The error names the origin to use. **Save** then shows which line
+is wrong, and nothing is saved. If
+`data/settings.json` has a bad line, the server ignores that line when it
+starts. If `framing.allow` in that file is not `true` or `false`, the setting
+is off.
+
+When you untick the box and save, the server keeps the list for the next time.
 
 ## Sorting the board
 
@@ -619,7 +705,9 @@ Each row carries:
   the most recent card: a session opened in a sub-folder may never have resolved
   a remote, and blanking the row over that would drop a working link. A card's
   link follows its folder's git remote, with no restart. The card gets the new
-  link at the session's next prompt or status update. The dashboard keeps a
+  link at the session's next prompt or status update. A new card shows its
+  link a moment after the card appears: the server reads git in the
+  background, so a slow git does not stop other requests. The dashboard keeps a
   folder's remote for 30 seconds before it reads it again, so a prompt in the
   first 30 seconds after the change can still show the old link, until the
   prompt after it. A card keeps its link when git cannot read a remote. A
@@ -869,19 +957,52 @@ lib/project-meta.js  checks for the edit dialog (name, links, keywords, note)
 lib/pending-ends.js  SessionEnd markers written when the server cannot take the end
 lib/hibearnate.js    the busy report for Hibearnate (Windows only)
 lib/issues.js        the Issues tab: field checks and data/issues.json
+lib/log-rotate.js    rotates data/server.log when the CLI starts the server
 bin/status.js        the one CLI (hooks + Claude subcommands + ensure-server)
 public/              index.html, app.js, styles.css  (self-contained UI)
 examples/            hook config, CLAUDE.md block, /post-status command (setup)
 data/                board.json, archive.json, settings.json, usage.json,
                      projects.json, issues.json, skip-prompts.json, skipped-sessions/,
                      pending-ends/,
-                     server.port/pid/log  (runtime, gitignored)
+                     server.port/pid/log, server.log.1  (runtime, gitignored)
 ```
 
 - **Active** cards live in `data/board.json`; **archived** (dumped) cards move to
   `data/archive.json`. Both are plain JSON you can inspect or back up.
 - Writes are atomic (temp file + rename) and debounced, and a corrupt file is
   backed up rather than lost.
+
+### Size limits
+
+A long session does not make the board file grow without limit. Each card has
+these limits:
+
+| Field | Limit | At the limit |
+|---|---|---|
+| History | 200 entries | The oldest entry is removed when a new entry is added. |
+| Files edited outside the project | 100 files | The oldest file is removed from the list. A path longer than 1,024 characters is not recorded. |
+| Headline | 300 characters | The text is cut and ends with "…". |
+| Description | 20,000 characters | The text is cut and ends with "…". This applies to every command that writes the description, and to notes. |
+| Notes (`note --bullet`) | 4,000 characters or 60 lines | The oldest notes are removed. The first line says "(older notes trimmed)". |
+| "Where it left off" | 2,000 characters | The text is cut. The Stop hook already shortens it to 280 characters. |
+| Column name | 60 characters | The name is cut. |
+| Automatic title, session slug | 300 and 200 characters | The text is cut. |
+| Git branch, transcript path, model | 255, 1,024 and 100 characters | A longer value is not recorded. The card keeps its old value. |
+
+- A value of the wrong type is ignored. For example, a column name or a
+  "where it left off" value must be text.
+- A card from an older board file loads with all of its fields. Its history
+  and its list of edited files become shorter at the next change of that list.
+- Each hook reads the transcript one time, from the end. It stops when it has
+  the data that it needs. Thus a hook usually reads only the last part of a
+  long transcript.
+
+The server writes its messages to `data/server.log`. When the CLI starts the
+server and the log is 1 MB or larger, the CLI renames the log to
+`server.log.1`. The server then starts a new log. The CLI keeps only one old
+copy: it replaces an older `server.log.1`. The CLI does this check only when it
+starts the server. Thus a server that runs for a long time can make its log
+larger than 1 MB. The next start rotates it.
 
 ## Notes
 
