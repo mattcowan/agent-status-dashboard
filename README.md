@@ -382,7 +382,8 @@ and the % text, which carry the same meaning without relying on hue.
   once per 5 min), or via the strip's **↻** button (30s floor). Background
   polling on a timer exists but is **off by default** — enable it in
   **⚙ Settings** (topbar, or the strip's **⚙**). Settings are saved on the
-  server in `data/settings.json`.
+  server in `data/settings.json`. The server keeps the poll interval between
+  5 minutes and 24 hours, also for a value written into that file by hand.
 - If the token has expired, the strip says so; opening any Claude Code session
   refreshes it.
 - The strip has three links. They open in a new tab:
@@ -523,6 +524,85 @@ parses as JSON. Losing a card is not less bad than opening a folder.
 open-folder keeps its extra restriction on top of the gate: the path comes only
 from the card record, never from the request body, so it can only ever open a
 folder already on the board.
+
+The gate compares the `Origin` with the port that the server listens on. It
+does not read `data/server.port` again for each request. If that file changes
+while the server runs, browser writes continue to work.
+
+**A read is checked too.** A `GET` on the API must carry a loopback `Host`. The
+live event stream (`/api/events`) has the same check. A DNS-rebinding page
+fails it, so that page cannot read the board or the Issues list.
+
+**Every response carries security headers.**
+
+- `Content-Security-Policy`. The policy permits scripts, style sheets and
+  connections from the dashboard's own origin only. The page has no inline
+  script. The policy also permits inline styles (`'unsafe-inline'` in
+  `style-src`), because the board sets `style` attributes on its elements.
+- A frame rule. By default, the policy has `frame-ancestors 'none'`, and the
+  response also has `X-Frame-Options: DENY`. No other page can show the
+  dashboard in a frame. To change this, see
+  [Show the dashboard in a frame](#show-the-dashboard-in-a-frame).
+- `X-Content-Type-Options: nosniff` and
+  `Cross-Origin-Resource-Policy: same-origin`. Another origin cannot use an
+  API response as a script or an image.
+- `Referrer-Policy: no-referrer`.
+
+**Request errors cost one request.** If an error occurs while the server reads
+a request (before any asynchronous work starts), the server sends `400` and
+writes the error to its error output (`data/server.log` when the CLI starts the
+server). A missing file still gets `404`, and an
+error in an API route after that point gets `500`. In each case, the server
+does not stop.
+
+**Request bodies are checked.** A body that is not a JSON object (`null`, a
+string, a number or a list) counts as an empty object. A route that needs a
+field then sends `400`, because the field is missing. A route that needs no
+field, such as `POST /api/archive-done`, works as before. A session id must be
+a non-empty string. A project folder that is not a string is stored as no
+folder.
+
+### Show the dashboard in a frame
+
+By default, no other page can show the dashboard in a frame. VS Code's Simple
+Browser shows each page in a frame, so the dashboard does not load there
+until you change this setting.
+
+1. Open **⚙ Settings**.
+2. Under **Frames**, tick **Let other pages show the dashboard in a frame**.
+3. Optional: edit **Pages that can show it, one per line**.
+4. Select **Save**.
+
+The new rule applies to the next response. You do not have to restart the
+server.
+
+When the setting is on, the frame rule is `frame-ancestors 'self'` followed by
+the list, and the response has no `X-Frame-Options` header. The default list
+is:
+
+- `vscode-webview:` (VS Code's Simple Browser)
+- `http://127.0.0.1:*` and `http://localhost:*` (a local page on any port)
+
+Each line must be a scheme, such as `vscode-webview:`, or an origin, such as
+`https://tools.example.com` or `http://127.0.0.1:*`. A line can have at most
+200 characters, and the list can have at most 20 lines. The server refuses a
+line that has a space, a quote, a backslash, `;`, `,` or a control character.
+It also refuses a line that lets every site show the dashboard: `*`, `http:`,
+`https:`, `ws:`, `wss:`, an origin whose host is only `*`, such as
+`https://*`, or `*.` with one label after it, such as `*.com`. A line such as
+`https://*.example.com` names one domain, so it is accepted. The server also
+accepts a line such as `*.co.uk`, because it cannot tell a public suffix with
+two labels from a domain. Do not add such a line. The server also
+refuses `data:`, `blob:`, `filesystem:` and `javascript:`, because these
+cannot name a page. It refuses a line with a path, such as
+`http://localhost:3000/tools/`, because a frame rule matches only the origin
+of the page. The error names the origin to use. **Save** then shows which line
+is wrong, and nothing is saved. If
+`data/settings.json` has a bad line, the server ignores that line when it
+starts. If `framing.allow` in that file is not `true` or `false`, the setting
+is off.
+
+When you untick the box and save, the server keeps the list for the next time.
 
 ## Sorting the board
 
