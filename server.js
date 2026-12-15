@@ -97,9 +97,16 @@ function openFolder(res, dir) {
     if (err) return sendJson(res, 404, { error: 'folder no longer exists', path: target });
     if (!stats.isDirectory()) return sendJson(res, 400, { error: 'not a folder', path: target });
 
-    const cmd = process.platform === 'win32' ? 'explorer.exe'
-      : process.platform === 'darwin' ? 'open' : 'xdg-open';
-    execFile(cmd, [target], (spawnErr) => {
+    // macOS gets `open -R` (reveal in Finder: a Finder window with the folder
+    // selected), never a bare `open`. On macOS an app bundle (Foo.app) IS a
+    // directory, so isDirectory() above lets it through, and `open` on a
+    // bundle launches the app rather than showing it. A card's folder is a
+    // place to look at; this route must never start a program. explorer.exe
+    // and xdg-open open a directory as a directory, so they keep the plain
+    // form.
+    const [cmd, args] = process.platform === 'win32' ? ['explorer.exe', [target]]
+      : process.platform === 'darwin' ? ['open', ['-R', target]] : ['xdg-open', [target]];
+    execFile(cmd, args, (spawnErr) => {
       if (spawnErr) {
         // explorer.exe exits 1 even when it opened the window, so on Windows a
         // non-zero exit says nothing and only a spawn failure counts. open and
