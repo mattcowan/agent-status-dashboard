@@ -216,9 +216,13 @@ npm test                           # node --test over test/
 - **Server changes** (`server.js`, `lib/*`) need a restart, and a restart is a
   visible event for the user — see below.
 - **Tests** are `node:test` with `node:assert`. `test/store-projects.test.js`
-  is the pattern to copy: construct a real `Store`, stub `_scheduleSave`, and
-  replace `store.board` with a fixture. The constructor only *reads*
-  `data/board.json`, so tests never touch the user's real board — preserve that
+  is the pattern to copy: construct a real `Store` with
+  `new Store({ files: false })`, stub `_scheduleSave`, and replace
+  `store.board` with a fixture. `files: false` matters: the plain constructor
+  reads `data/board.json`, `archive.json` and `projects.json`, and
+  `readJsonSafe()` renames a corrupt one aside, so a plain `new Store()` in a
+  suite can move a file in the user's `data/`. With the option the store reads
+  and writes no file (`test/store-files.test.js` pins this). Preserve that
   property in any new suite.
 - `lib/origin.js` is a pure function of two headers precisely so the gate can
   be tested without binding a port. Keep new security decisions equally
