@@ -17,13 +17,23 @@ const path = require('path');
 
 const { Store, DEFAULT_COLUMNS, DATA_DIR } = require('../lib/store');
 
+// The fs calls watched. It must cover every call lib/store.js makes (today:
+// existsSync, readFileSync, writeFileSync, renameSync, unlinkSync,
+// copyFileSync, mkdirSync), or a new kind of call would go unseen. The rest
+// are the other common sync calls, watched in case the store adopts one.
 const FS_CALLS = ['existsSync', 'readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync',
-  'copyFileSync', 'mkdirSync'];
+  'copyFileSync', 'mkdirSync', 'statSync', 'openSync', 'appendFileSync', 'readdirSync', 'rmSync'];
 
-// Every fs call this test makes on a path inside data/.
+// Every fs call this test makes on a path inside data/: data/ itself or a
+// path under it, not a sibling such as data-old/.
 function watchDataDir(t) {
   const seen = [];
-  const inData = (p) => typeof p === 'string' && path.resolve(p).toLowerCase().startsWith(path.resolve(DATA_DIR).toLowerCase());
+  const dir = path.resolve(DATA_DIR).toLowerCase();
+  const inData = (p) => {
+    if (typeof p !== 'string') return false;
+    const r = path.resolve(p).toLowerCase();
+    return r === dir || r.startsWith(dir + path.sep);
+  };
   for (const name of FS_CALLS) {
     const real = fs[name];
     t.mock.method(fs, name, function (p, ...rest) {

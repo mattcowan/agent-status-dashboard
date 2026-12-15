@@ -223,7 +223,9 @@ npm test                           # node --test over test/
   `readJsonSafe()` renames a corrupt one aside, so a plain `new Store()` in a
   suite can move a file in the user's `data/`. With the option the store reads
   and writes no file (`test/store-files.test.js` pins this). Preserve that
-  property in any new suite.
+  property in any new suite. The option covers `Store` only: `lib/settings.js`,
+  `lib/pending-ends.js` and `lib/skip-prompts.js` have their own `data/` paths,
+  so a suite that uses them must point them at a temp folder or a stand-in.
 - `lib/origin.js` is a pure function of two headers precisely so the gate can
   be tested without binding a port. Keep new security decisions equally
   testable.
@@ -266,8 +268,8 @@ npm test                           # node --test over test/
   or the same folder recorded with a different drive-letter case splits into
   two projects. This is Windows-shaped and knowingly so; see the README's
   platform section.
-- A **corrupt JSON file is backed up, not lost** (`readJsonSafe` writes a
-  `.bak-preupgrade` sibling and falls back). Keep that behaviour in any new
+- A **corrupt JSON file is backed up, not lost** (`readJsonSafe` renames it
+  to a `.corrupt-<timestamp>` sibling and falls back). Keep that behaviour in any new
   file reader.
 - Columns: `DEFAULT_COLUMNS` are reconciled into an existing board on every
   boot, so label/colour changes propagate — but the user's custom columns and
