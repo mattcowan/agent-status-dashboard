@@ -203,10 +203,15 @@ test('a path the file system refuses gets a 400 and the server keeps answering',
   assert.match(next.text, /<script src="\/app\.js"><\/script>/);
 });
 
-test('a request target the URL parser cannot read gets a 400 and the server keeps answering', async () => {
+test('a request target the URL parser cannot read gets a 400 and the server keeps answering', async (t) => {
+  // The listener's 400 also covers a real bug in a route, so the error is
+  // logged: a server fault must not pass for a client mistake with no trace.
+  const logged = t.mock.method(console, 'error', () => {});
   const raw = await rawRequest(['GET ' + UNREADABLE_TARGET + ' HTTP/1.1\r\nHost:127.0.0.1:' + port + '\r\nConnection: close\r\n\r\n']);
   assert.strictEqual(statusOf(raw), 400, raw.slice(0, 200));
   assert.match(raw, /x-frame-options: DENY/i, 'the 400 carries the headers too');
+  assert.ok(logged.mock.calls.some((c) => /^\[server\] request failed: /.test(String(c.arguments[0]))),
+    'the error is written to the log');
   const next = await request('GET', '/api/health');
   assert.strictEqual(next.status, 200);
   assert.strictEqual(next.json.ok, true);

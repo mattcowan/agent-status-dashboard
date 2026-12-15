@@ -745,15 +745,22 @@ function route(req, res) {
 function listener(req, res) {
   try {
     route(req, res);
-  } catch (_) {
+  } catch (err) {
+    // The same 400 answers a bug in a route, so log it: otherwise a server
+    // fault reads as a client mistake and leaves nothing in server.log.
+    console.error('[server] request failed: ' + ((err && err.message) || err));
     try {
       if (!res.headersSent) {
         res.writeHead(400, Object.assign(securityHeaders(null), {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-store',
         }));
+        res.end('Bad request');
+      } else {
+        // Headers already went out (an event stream, say): a text body would
+        // land inside that response, so close it as it is.
+        res.end();
       }
-      res.end('Bad request');
     } catch (__) { /* the socket is gone; nothing left to answer */ }
   }
 }
@@ -764,6 +771,12 @@ let server = null;
 // Intervals createServer() and the background work started, so close() can
 // clear them and a test process is left with none running.
 let timers = [];
+// Bumped by close(). Work that outlives a request (a repo lookup, the startup
+// backfill and drain) records the value when it starts and writes nothing if
+// it has changed: otherwise a lookup that resolved after close() would read
+// the module's `store`, which a later createServer() has rebound, and write
+// one instance's link into another instance's board.
+let generation = 0;
 
 // Build the server and bind the collaborators the routes read. Options, each
 // defaulting to the real module or a new instance of it:
@@ -838,6 +851,7 @@ function createServer(opts) {
     server = null;
     boundPort = null;
     runBackground = false;
+    generation++;
   }
 
   return { server: srv, store: store, issueStore: issueStore, listen: listen, close: close };
@@ -848,8 +862,9 @@ function createServer(opts) {
 // AFTER listen, because the sync version could stall startup ~2.5s per
 // project.
 function startBackground() {
-  setImmediate(backfillRepoUrls);
-  setImmediate(drainPendingEnds);
+  const gen = generation;
+  setImmediate(() => { if (gen === generation) backfillRepoUrls(); });
+  setImmediate(() => { if (gen === generation) drainPendingEnds(); });
   applyUsagePollTimer();
   pruneWatchedColumns();
   startBusyLease();
@@ -955,11 +970,14 @@ function drainPendingEnds() {
 }
 
 async function backfillRepoUrls() {
-  for (const card of store.listCards(null)) {
+  const gen = generation;
+  const s = store;
+  for (const card of s.listCards(null)) {
+    if (gen !== generation) return; // closed while the backfill ran
     if (!card.project || card.repoUrl) continue;
     try {
       const link = await repo.webUrlAsync(card.project);
-      if (link) store.setRepoUrl(card.id, link);
+      if (link && gen === generation) s.setRepoUrl(card.id, link);
     } catch (_) { /* best effort */ }
   }
 }
@@ -969,8 +987,10 @@ async function backfillRepoUrls() {
 // costs the hook nothing; repo.webUrlAsync's short-lived cache and shared
 // in-flight read keep a burst of prompts to one spawn.
 function refreshCardRepo(id, project) {
+  const gen = generation;
+  const s = store;
   repo.webUrlAsync(project)
-    .then((link) => { if (link) store.refreshRepoUrl(id, link); })
+    .then((link) => { if (link && gen === generation) s.refreshRepoUrl(id, link); })
     .catch(() => { /* best effort */ });
 }
 

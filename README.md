@@ -535,9 +535,10 @@ fails it, so that page cannot read the board or the Issues list.
 
 **Every response carries security headers.**
 
-- `Content-Security-Policy`. The policy permits scripts, styles and
+- `Content-Security-Policy`. The policy permits scripts, style sheets and
   connections from the dashboard's own origin only. The page has no inline
-  script.
+  script. The policy also permits inline styles (`'unsafe-inline'` in
+  `style-src`), because the board sets `style` attributes on its elements.
 - A frame rule. By default, the policy has `frame-ancestors 'none'`, and the
   response also has `X-Frame-Options: DENY`. No other page can show the
   dashboard in a frame. To change this, see
@@ -547,13 +548,19 @@ fails it, so that page cannot read the board or the Issues list.
   API response as a script or an image.
 - `Referrer-Policy: no-referrer`.
 
-**Request errors cost one request.** If the server cannot parse or serve a
-request, it sends `400`. The server does not stop.
+**Request errors cost one request.** If an error occurs while the server reads
+a request (before any asynchronous work starts), the server sends `400` and
+writes the error to its error output (`data/server.log` when the CLI starts the
+server). A missing file still gets `404`, and an
+error in an API route after that point gets `500`. In each case, the server
+does not stop.
 
-**Request bodies are checked.** The body of a write must be a JSON object. A
-body of `null`, a string, a number or a list counts as empty, and the route
-sends its own `400`. A session id must be a non-empty string. A project folder
-that is not a string is stored as no folder.
+**Request bodies are checked.** A body that is not a JSON object (`null`, a
+string, a number or a list) counts as an empty object. A route that needs a
+field then sends `400`, because the field is missing. A route that needs no
+field, such as `POST /api/archive-done`, works as before. A session id must be
+a non-empty string. A project folder that is not a string is stored as no
+folder.
 
 ### Show the dashboard in a frame
 
@@ -584,8 +591,13 @@ It also refuses a line that lets every site show the dashboard: `*`, `http:`,
 `https:`, `ws:`, `wss:`, an origin whose host is only `*`, such as
 `https://*`, or `*.` with one label after it, such as `*.com`. A line such as
 `https://*.example.com` names one domain, so it is accepted. The server also
+accepts a line such as `*.co.uk`, because it cannot tell a public suffix with
+two labels from a domain. Do not add such a line. The server also
 refuses `data:`, `blob:`, `filesystem:` and `javascript:`, because these
-cannot name a page. **Save** then shows which line is wrong, and nothing is saved. If
+cannot name a page. It refuses a line with a path, such as
+`http://localhost:3000/tools/`, because a frame rule matches only the origin
+of the page. The error names the origin to use. **Save** then shows which line
+is wrong, and nothing is saved. If
 `data/settings.json` has a bad line, the server ignores that line when it
 starts. If `framing.allow` in that file is not `true` or `false`, the setting
 is off.

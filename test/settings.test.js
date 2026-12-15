@@ -176,9 +176,18 @@ test('a stored allow that is not a boolean reads as off', () => {
 
 test('scheme and host sources are accepted', () => {
   for (const good of FRAME_DEFAULTS.concat(['https://*.example.com', 'example.com:8080',
-    'http://localhost:3000/tools/', 'https://example.com', 'file:', '*.example.com',
+    'http://localhost:3000/', 'https://example.com', 'file:', '*.example.com',
     'https://*.example.co.uk:*'])) {
     assert.strictEqual(s.frameSourceError(good), null, good);
+  }
+});
+
+// frame-ancestors matches the framing page's origin, never its path, so a
+// source with a path can match nothing. Refuse it rather than strip the path,
+// which would allow more than the user wrote.
+test('a host source with a path is refused, with the origin to use instead', () => {
+  for (const v of ['http://localhost:3000/tools/', 'https://example.com/a', '*.example.com/x']) {
+    assert.match(String(s.frameSourceError(v)), /origin only/, v);
   }
 });
 
