@@ -187,6 +187,10 @@ test/                node:test suites (no runner dependency)
                      Not a test runner, and not a runtime dependency. Actions
                      are pinned to commit SHAs; keep it in step with
                      Hibearnate's copy.
+.github/dependabot.yml  github-actions only (there is no npm dependency to
+                     track): monthly, a 7-day cooldown, minor and patch
+                     grouped. It is what bumps the pinned SHAs above. Also
+                     kept in step with Hibearnate's copy.
 examples/            hook JSON, CLAUDE.md snippet, /post-status — setup copy
 data/                runtime state. gitignored. see constraint 4.
 ```
