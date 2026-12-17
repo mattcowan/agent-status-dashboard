@@ -18,9 +18,13 @@
 //   issue add --file item.json           -> add one item, or an array of them
 //   issue add --kind bug|upstream|security --title "…" --repo owner/repo [--status …]
 //   issue set <id> [--status …] [--note "…"] [--file patch.json] [--<field> …]
+//   issue set <id> --triage "dead reporting link"  -> flag for a person; --triage "" clears
+//   issue set <id> --cve-eligible yes|no           -> a CNA would assign a CVE
 //   issue list [--kind …] [--project owner/repo|slug] [--bounty eligible|maybe|ineligible|none]
+//              [--cve eligible|hunt|unmarked] [--triage]
 //              [--sort updated|severity|bounty] [--json]
 //              columns: id, kind, status, severity, bounty, project, title
+//              (a flagged item's title starts with "⚑ ")
 //   issue show <id>                      -> the item as JSON
 //   issue prompt <id>                    -> the item's starter prompt only
 //   issue statuses                       -> the status keys for each kind
@@ -420,8 +424,8 @@ async function claudeEnd() {
 // One-line fields a flag may set. Multi-line fields go through --file.
 const ISSUE_FLAG_FIELDS = ['kind', 'title', 'repo', 'repoUrl', 'product', 'slug', 'foundIn', 'severity',
   'severityLevel', 'bounty', 'bountyProgram', 'bountyUrl',
-  'class', 'auth', 'cve', 'trackingId', 'fixedIn', 'reportedAt', 'deadline', 'status', 'note',
-  'draftPath', 'localRepo', 'issueUrl', 'prUrl', 'advisoryUrl', 'channelUrl', 'id'];
+  'class', 'auth', 'cve', 'cveEligible', 'trackingId', 'fixedIn', 'reportedAt', 'deadline', 'status', 'note',
+  'draftPath', 'localRepo', 'issueUrl', 'prUrl', 'advisoryUrl', 'channel', 'channelUrl', 'triage', 'id'];
 
 function readJsonFile(file) {
   let text;
@@ -436,12 +440,34 @@ function readJsonFile(file) {
 function issueFlags(args) {
   const out = {};
   for (const key of ISSUE_FLAG_FIELDS) {
-    // Flags in either spelling: --found-in, --foundIn.
+    // Flags in either spelling: --found-in, --foundIn. Whichever spelling was
+    // given wins, whatever its type: testing for a string first sent a bare
+    // --cveEligible (true) to the kebab key, which was absent, and the flag
+    // was dropped (PR #70 review).
     const kebab = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-    const v = typeof args[key] === 'string' ? args[key] : args[kebab];
+    const v = args[key] !== undefined ? args[key] : args[kebab];
     if (typeof v === 'string') out[key] = v;
+    // parseArgs() reads a bare flag as true. For the one yes/no field that
+    // means yes; for a text field a bare flag has no value and is left out,
+    // as before, rather than clearing the field.
+    else if (v === true && key === 'cveEligible') out[key] = 'yes';
   }
   return out;
+}
+
+// The same three choices as the tab's CVE filter, as a filter callback, or
+// null for anything else. "hunt" is the working list: marked eligible and no
+// CVE id recorded yet. An own-key lookup: a plain `table[choice]` also found
+// Object.prototype members, so `--cve constructor` returned the whole list
+// and `--cve __proto__` made filter() throw (PR #70 review).
+const CVE_FILTERS = {
+  eligible: (i) => !!i.cveEligible,
+  hunt: (i) => !!i.cveEligible && !i.cve,
+  unmarked: (i) => !i.cveEligible,
+};
+function cveFilter(choice) {
+  return typeof choice === 'string' && Object.prototype.hasOwnProperty.call(CVE_FILTERS, choice)
+    ? CVE_FILTERS[choice] : null;
 }
 
 // Who made the change, for the item's history. A session sends its id; with no
@@ -526,6 +552,12 @@ async function issueCommand() {
     if (typeof args.bounty === 'string') {
       list = list.filter((i) => (args.bounty === 'none' ? !i.bounty : i.bounty === args.bounty));
     }
+    if (args.cve !== undefined) {
+      const keep = cveFilter(args.cve);
+      if (!keep) fail('--cve must be eligible, hunt or unmarked.');
+      list = list.filter(keep);
+    }
+    if (args.triage === true) list = list.filter((i) => !!i.triage);
     const rank = (keys, k) => { const n = keys.indexOf(k); return n < 0 ? keys.length : n; };
     const sevKeys = (r.json.severities || []).map((s) => s.key);
     const bountyKeys = ['eligible', 'maybe', undefined, 'ineligible'];
@@ -540,7 +572,7 @@ async function issueCommand() {
     if (args.json) { process.stdout.write(JSON.stringify(list, null, 2) + '\n'); process.exit(0); }
     for (const i of list) {
       process.stdout.write([i.id, i.kind, i.status, i.severityKey || '-', i.bounty || '-',
-        i.repo || i.slug || i.product || '-', i.title].join('\t') + '\n');
+        i.repo || i.slug || i.product || '-', (i.triage ? '⚑ ' : '') + i.title].join('\t') + '\n');
     }
     if (!list.length) process.stdout.write('(no items)\n');
     process.exit(0);
@@ -600,4 +632,9 @@ async function main() {
   }
 }
 
-main();
+// Run only as the command. A test can then require this file for its pure
+// helpers without starting a hook, a request or the server: the same split
+// server.js makes with createServer() and main().
+if (require.main === module) main();
+
+module.exports = { parseArgs, issueFlags, cveFilter };

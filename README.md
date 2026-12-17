@@ -132,6 +132,15 @@ node bin/status.js url    # print the dashboard URL
 Port is `4787` by default; override with the `PORT` env var or by writing a
 number into `data/server.port`.
 
+**After you update the code, restart the server.** The running server keeps
+the code it started with, and `ensure-server` does not replace a server that
+answers. The page files load from the folder on each request, so an old server
+can show a new page. An old server ignores item fields it does not know. Its
+next save writes the whole issues file, which removes those fields from every
+item. A return to an older version has the same result. To restart, stop the
+process in
+`data/server.pid`, then run `node bin/status.js ensure-server`.
+
 ## The CLI (what Claude calls)
 
 ```sh
@@ -515,6 +524,13 @@ cannot forge `Origin`; a DNS-rebinding page resolving to `127.0.0.1` still sends
 its own name in `Host`. Two callers get through: this dashboard's own page, and
 a non-browser client (the CLI and the hooks), which sends no `Origin` at all.
 
+**One user on one machine.** The dashboard is for one person on a computer
+that nobody else uses. Any program on the computer can call the API, because
+the CLI sends no `Origin` and the API has no token. Do not use it on a
+computer that other people log in to. Do not forward its port, for example
+from a container or a remote development host. Files in `data/` are written
+with the default file permissions.
+
 The gate is one check at the top of the API router rather than a condition
 repeated per route, so a new write endpoint is covered the day it is added.
 It lives in [`lib/origin.js`](lib/origin.js) as a pure function of the two
@@ -813,6 +829,8 @@ because shell quoting changes line breaks and quotes. Keys can be camelCase
 | `severityLevel` | `critical`, `high`, `medium`, `low` or `info`. The **Severity** sort uses it. If it is not set, the level comes from `severity`: the most severe level word before any `(`, or a CVSS score. |
 | `bounty` | Bug bounty eligibility: `eligible`, `maybe` (check the program rules) or `ineligible`. Not set means "not assessed". |
 | `bountyProgram`, `bountyUrl`, `bountyNotes` | The program, the link to its rules, and why the item is or is not eligible. |
+| `cveEligible` | `true` when a CNA (such as Wordfence, Patchstack, WPScan or GitHub) would assign a CVE to the find. The words `yes` and `no` also work. `no` or `false` clears the field. Any other value is an error. |
+| `triage` | One line, 500 characters at most, that says why the item needs a person to look again. Any text marks the item. An empty value clears the mark. |
 | `repoUrl`, `channelUrl`, `issueUrl`, `prUrl`, `advisoryUrl` | Links. Each must start with `http://` or `https://` and must not hold a user name or token. |
 | `product`, `foundIn`, `versions`, `severity`, `class`, `auth`, `cve`, `trackingId`, `fixedIn` | One-line facts. |
 | `reportedAt`, `deadline` | Dates, such as `2026-12-02`. |
@@ -830,14 +848,30 @@ value clears a field. `--note "…"` adds a line to the item's history. Every
 status change goes into the history too, with who made it. When the command
 runs outside a Claude Code session and has no `--by`, the history says `cli`.
 
+To mark an item for a second look, without a change to its status:
+
+```sh
+node bin/status.js issue set example-item --triage "reporting link gives 404"
+node bin/status.js issue set example-item --triage ""        # clear the mark
+node bin/status.js issue set example-item --cve-eligible yes # or no
+```
+
+`issue list --triage` shows only the marked items. `issue list --cve eligible`
+shows the items marked CVE eligible, `--cve hunt` shows those with no `cve`
+yet, and `--cve unmarked` shows the others. In the list, the title of a marked
+item starts with `⚑`.
+
 There is no `issue delete`. Only you can delete an item, from the tab.
 
 ### What the tab shows
 
 Each item is one row. Select the row to open it. The row shows the kind, the
 title, the status, the severity level, the bug bounty state and the
-repository. An open item shows:
+repository. A row also shows **⚑ Needs triage** when `triage` is set, and
+**CVE eligible** when `cveEligible` is set and `cve` is empty. When `cve` is
+set, the row shows the CVE id. An open item shows:
 
+- **⚑ Needs triage** and the reason, when `triage` is set.
 - **Actions.** For a bug or an upstream bug:
   - **New issue on GitHub** opens GitHub's new-issue page with the title, and
     the text when it fits in the link.
@@ -858,9 +892,20 @@ repository. An open item shows:
 The copied issue and report text leaves out where the bug was found, local
 paths and local workarounds. Read the text before you paste it.
 
-The **Kind**, **Status**, **Project**, **Bug bounty** and **Search** controls
-filter the list. **Project** lists each repository, or each slug when an item
-has no repository. **Status** starts at **Open**. **Sort** puts the list in
+**Edit** opens a form in five groups: **Item** (title, status, severity, the
+triage mark), **Where** (repository, slug), **Reporting** (reporting channel
+and its link, bug bounty, **CVE eligible**, CVE id, fixed version), **Links**
+(issue, pull request, advisory) and **Notes**. **Save** and **Cancel** stay at
+the bottom of the form while it scrolls. To close the form without a save,
+select **×**, select **Cancel**, or push Escape. The project editor and
+**⚙ Settings** also have a **×** button.
+
+The **Kind**, **Status**, **Project**, **Bug bounty**, **CVE** and **Search**
+controls filter the list. **Project** lists each repository, or each slug when
+an item has no repository. **Status** starts at **Open**. **Status** also has
+**Needs triage**, which shows the marked items of every status. **CVE** has
+**CVE eligible**, **Eligible, no CVE yet** and **Not marked eligible**.
+**Sort** puts the list in
 order of the last change, of severity (most severe first), or of bug bounty
 (eligible first, then severity). Your choices are remembered, except Search.
 
