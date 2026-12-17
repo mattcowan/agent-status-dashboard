@@ -397,6 +397,74 @@ test('the body cap counts bytes, not characters', async () => {
   assert.strictEqual(Object.keys(app.store.board.cards).length, before);
 });
 
+// ---------- session links on issue items (issue #54) ----------
+
+test('session links: link, join with the card, board issueLinks, notes, and the gate', async () => {
+  // A card for the session that adds the item, with text the notes route
+  // must return and the list route must not.
+  await request('POST', '/api/cards', { body: { session: 'link-sess-1', project: 'C:\\work\\proj' } });
+  await request('POST', '/api/cards/link-sess-1', { body: { headline: 'Fix the combobox', body: 'Card body text' } });
+  const add = await request('POST', '/api/issues', { body: {
+    id: 'linked-item', kind: 'upstream', title: 'Linked item', repo: 'WordPress/gutenberg', session: 'link-sess-1',
+  } });
+  assert.strictEqual(add.status, 200, add.text);
+
+  // Link a second session, which has no card.
+  const link = await request('POST', '/api/issues/linked-item/sessions', { body: { session: 'link-sess-2', role: 'fixing', note: 'branch fix/x' } });
+  assert.strictEqual(link.status, 200, link.text);
+  assert.strictEqual(link.json.unchanged, false);
+  const again = await request('POST', '/api/issues/linked-item/sessions', { body: { session: 'link-sess-2', role: 'fixing', note: 'branch fix/x' } });
+  assert.strictEqual(again.json.unchanged, true, 'the same link twice writes nothing');
+
+  // Bad input and the gate.
+  assert.strictEqual((await request('POST', '/api/issues/linked-item/sessions', { body: { session: 'link-sess-2', role: 'owner' } })).status, 400);
+  assert.strictEqual((await request('POST', '/api/issues/linked-item/sessions', { body: { role: 'fixing' } })).status, 400);
+  assert.strictEqual((await request('POST', '/api/issues/no-such-item/sessions', { body: { session: 'link-sess-2' } })).status, 404);
+  const cross = await request('POST', '/api/issues/linked-item/sessions', {
+    headers: { origin: 'http://evil.example' }, body: { session: 'link-sess-3', role: 'fixing' },
+  });
+  assert.strictEqual(cross.status, 403);
+
+  // The list joins each session with its card, and only the listed fields.
+  const list = await request('GET', '/api/issues');
+  assert.deepStrictEqual(list.json.roles, issues.LINK_ROLES);
+  const item = list.json.issues.find((i) => i.id === 'linked-item');
+  const rows = Object.fromEntries(item.linkedSessions.map((r) => [r.session, r]));
+  assert.deepStrictEqual(rows['link-sess-2'].roles, ['fixing']);
+  assert.strictEqual(rows['link-sess-2'].card, null);
+  assert.deepStrictEqual(rows['link-sess-1'].roles, ['discovered']);
+  assert.strictEqual(rows['link-sess-1'].card.headline, 'Fix the combobox');
+  assert.strictEqual(rows['link-sess-1'].card.project, 'C:\\work\\proj');
+  assert.strictEqual(rows['link-sess-1'].card.body, undefined, 'the list leaves the card text out');
+  assert.ok(!('cross' in rows) && !rows['link-sess-3'], 'the refused link is not stored');
+
+  // The board marks the card with its item.
+  const board = await request('GET', '/api/board');
+  const card = board.json.cards.find((c) => c.id === 'link-sess-1');
+  assert.deepStrictEqual(card.issueLinks.map((x) => x.id), ['linked-item']);
+
+  // The notes carry the card text, as one text block per session.
+  const notes = await request('GET', '/api/issues/linked-item/notes');
+  assert.strictEqual(notes.status, 200, notes.text);
+  const one = notes.json.sessions.find((s) => s.session === 'link-sess-1');
+  assert.match(one.text, /Fix the combobox \(discovered\)/);
+  assert.match(one.text, /Folder: C:\\work\\proj/);
+  assert.match(one.text, /Card text:\nCard body text/);
+  const two = notes.json.sessions.find((s) => s.session === 'link-sess-2');
+  assert.match(two.text, /has no card/);
+});
+
+test('a role on an update links the calling session; without a session it is refused', async () => {
+  await request('POST', '/api/issues', { body: { id: 'role-item', kind: 'bug', title: 'Role item' } });
+  const r = await request('POST', '/api/issues/role-item', { body: { role: 'verified', session: 'role-sess', note: 'checked it' } });
+  assert.strictEqual(r.status, 200, r.text);
+  assert.deepStrictEqual(r.json.issue.sessions.map((l) => [l.session, l.role]), [['role-sess', 'verified']]);
+  assert.match(r.json.issue.history[r.json.issue.history.length - 1].text, /Linked a session as verified; checked it/);
+  const none = await request('POST', '/api/issues/role-item', { body: { role: 'verified' } });
+  assert.strictEqual(none.status, 400);
+  assert.match(none.json.error, /role needs a session/);
+});
+
 test('the usage stand-in is what the routes called', () => {
   // Proves the routes above ran against the stub, so no test reached the
   // real usage endpoint.

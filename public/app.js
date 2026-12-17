@@ -62,6 +62,14 @@ const state = {
   issueCve: '',            // '' | 'eligible' | 'hunt' | 'unmarked' (persisted)
   issueSort: 'updated',    // 'updated' | 'severity' | 'bounty' (persisted)
   issueQuery: '',
+  // Issue #54: { id, label } while the Issues tab shows only the items linked
+  // to one card (its "Issues: N" button). Deliberately NOT persisted: it is a
+  // jump from one card, and coming back to a tab filtered to a session from
+  // yesterday, with the other filters ignored, would look like lost items.
+  issueSession: null,
+  // The card "Show card" jumped to, kept for a few seconds so the board's
+  // rebuild on the next poll keeps its highlight and its focus.
+  flashCard: null,         // { id, until }
   openIssues: new Set(),   // ids whose <details> is open, kept across rebuilds
 };
 
@@ -1500,7 +1508,16 @@ function renderIssueStatusFilter() {
   if (sel.value !== state.issueStatus) { state.issueStatus = 'open'; sel.value = 'open'; savePrefs(); }
 }
 
+function issueLinkedTo(i, sessionId) {
+  return (i.linkedSessions || []).some((r) => r.session === sessionId);
+}
+
 function issueMatches(i) {
+  // A jump from a card's "Issues: N" button shows exactly that card's items,
+  // whatever the other filters say: the button promised N items, and a Status
+  // filter left on "Open" would hide the merged ones without a word. The bar
+  // above the list says the filter is on and has the way out.
+  if (state.issueSession) return issueLinkedTo(i, state.issueSession.id);
   if (state.issueKind && i.kind !== state.issueKind) return false;
   if (state.issueStatus === 'open' && issueIsDone(i)) return false;
   if (state.issueStatus === 'triage' && !i.triage) return false;
@@ -1537,6 +1554,7 @@ function renderIssues(force) {
   const shown = state.issues.filter(issueMatches).sort(issueCompare);
   const total = state.issues.length;
   setIssuesSub(total ? (shown.length === total ? plural(total, 'item') : shown.length + ' of ' + plural(total, 'item') + ' shown') : '');
+  syncIssueSessionBar(shown.length);
   // The minute is in the signature so "updated 5m ago" does not freeze while
   // nothing else changes. A once-a-minute rebuild keeps open items open and
   // focus where it was, and is still skipped under a control in use.
@@ -1815,6 +1833,123 @@ function issueHistory(i) {
   ]);
 }
 
+// ----- sessions on an item (issue #54) -----
+
+const LINK_ROLE_LABELS = {
+  discovered: 'Found it', verified: 'Verified', fixing: 'Fixing', reviewed: 'Reviewed',
+  reported: 'Reported', mentioned: 'Mentioned', updated: 'Changed the item',
+};
+
+// The bar above the list while a card's jump filter is on. Static markup in
+// index.html, synced in place (never rebuilt), so its button keeps focus
+// across the list's rebuilds.
+function syncIssueSessionBar(count) {
+  const bar = document.getElementById('issueSessionBar');
+  if (!bar) return;
+  const on = !!state.issueSession;
+  bar.classList.toggle('hidden', !on);
+  if (on) {
+    document.getElementById('issueSessionText').textContent =
+      'Showing the ' + plural(count, 'item') + ' linked to "' + state.issueSession.label + '". Other filters are off.';
+  }
+}
+
+// A card's "Issues: N" button lands here.
+function showIssuesForCard(card) {
+  state.issueSession = { id: card.id, label: card.headline || card.autoTitle || card.projectLabel || 'this session' };
+  setView('issues');
+  renderIssues(true);
+  const bar = document.getElementById('issueSessionBar');
+  if (bar) document.getElementById('issueSessionClear').focus();
+}
+
+// The command that reopens a session. Claude Code keeps sessions per folder,
+// so the command starts in the card's folder. Quotes around the folder for a
+// path with spaces; `&&` works in Git Bash, cmd and PowerShell 7.
+//
+// The folder goes in double quotes, and every shell this is pasted into still
+// expands something inside them: bash $(…), backticks and !; PowerShell $var
+// and backtick escapes; cmd %VAR%. A folder name can hold any of those (only
+// the quote itself is impossible on Windows), and pasting the command would
+// run what the name says. So a folder with one of those characters is left
+// out, and the person cds there by hand (Copy notes prints the folder). A
+// backslash is harmless once " $ and ` are excluded. The session id is safe
+// as it is: the server only stores [A-Za-z0-9-].
+const UNSAFE_IN_QUOTES = /["$`!%\r\n]/;
+function resumeCommand(row) {
+  const folder = row.card && row.card.project;
+  const cd = folder && !UNSAFE_IN_QUOTES.test(folder) ? 'cd "' + folder + '" && ' : '';
+  return cd + 'claude --resume ' + row.session;
+}
+
+async function copySessionNotes(i, row) {
+  let r;
+  try { r = await api('GET', '/api/issues/' + encodeURIComponent(i.id) + '/notes'); } catch (_) { r = { ok: false }; }
+  const found = r.ok && r.json && Array.isArray(r.json.sessions) && r.json.sessions.find((s) => s.session === row.session);
+  if (!found) { issueSay('The notes could not be loaded. Try again, or run status.js issue notes ' + i.id + '.'); return; }
+  const ok = await copyText(found.text);
+  issueSay(ok ? 'Session notes copied.' : 'Copy failed. Run status.js issue notes ' + i.id + ' instead.');
+}
+
+// Jump to the card on the Board, or in the Archive. A card the board does not
+// show (a filter hides it, or the project filter left it out) is reported,
+// not searched for: changing the user's filters behind their back would be
+// worse than saying so.
+async function showLinkedCard(row) {
+  const id = row.session;
+  if (row.card.archived) {
+    setView('archive');
+    await refreshArchive();
+  } else {
+    setView('board');
+    render();
+  }
+  const panel = document.getElementById(row.card.archived ? 'archiveList' : 'boardView');
+  const node = Array.from(panel.querySelectorAll('.card')).find((n) => n.dataset.id === id);
+  if (!node) {
+    setView('issues');
+    issueSay('That card is on the ' + (row.card.archived ? 'Archive' : 'Board') + ' tab, but a filter hides it.');
+    return;
+  }
+  state.flashCard = { id: id, until: Date.now() + 8000 };
+  node.classList.add('card-flash');
+  node.setAttribute('tabindex', '-1');
+  node.scrollIntoView({ block: 'center' });
+  node.focus();
+}
+
+function issueSessions(i) {
+  const rows = i.linkedSessions || [];
+  if (!rows.length) return null;
+  const k = (s, row) => s + ':' + i.id + ':' + row.session;
+  return el('details', { class: 'issue-history issue-sessions' }, [
+    el('summary', { 'data-focus-key': 'sess:' + i.id }, ['Sessions (' + rows.length + ')']),
+    el('ul', {}, rows.map((row) => {
+      const c = row.card;
+      const roles = row.roles.map((x) => LINK_ROLE_LABELS[x] || x).join(', ');
+      const what = c
+        ? [el('strong', {}, [c.headline || 'Untitled session']), ' · ', c.projectLabel || c.project,
+          c.gitBranch ? ' · ⎇ ' + c.gitBranch : '',
+          c.lastActiveAt ? ' · active ' + relTime(c.lastActiveAt) : '',
+          c.archived ? ' · archived' : c.ended ? ' · ended' : '']
+        : [el('strong', {}, ['Session ' + row.session.slice(0, 8)]), ' · no card on the board or in the archive'];
+      const actions = [];
+      if (c) {
+        actions.push(el('button', { type: 'button', class: 'small ghost', 'data-focus-key': k('showcard', row),
+          'aria-label': 'Show card: ' + (c.headline || 'untitled session'), onclick: () => showLinkedCard(row) }, ['Show card']));
+        actions.push(copyButton('Copy resume command', resumeCommand(row), k('resume', row), 'Resume command'));
+      }
+      actions.push(el('button', { type: 'button', class: 'small ghost', 'data-focus-key': k('notes', row),
+        onclick: () => copySessionNotes(i, row) }, ['Copy notes']));
+      return el('li', {}, [
+        el('div', {}, [el('span', { class: 'issue-by' }, [roles + ': ']), ...what]),
+        row.notes.length ? el('div', { class: 'pe-hint' }, [row.notes.join('; ')]) : null,
+        el('div', { class: 'issue-session-actions' }, actions),
+      ]);
+    })),
+  ]);
+}
+
 function issueNode(i) {
   const details = el('details', { class: 'issue issue-' + i.kind + (issueIsDone(i) ? ' is-done' : '') }, []);
   if (state.openIssues.has(i.id)) details.open = true;
@@ -1859,6 +1994,7 @@ function issueNode(i) {
       el('pre', { class: 'issue-prompt' }, [i.starterPrompt]),
     ]) : null,
     issueFieldList(i),
+    issueSessions(i),
     issueHistory(i),
   ]);
   details.appendChild(body);
@@ -1999,6 +2135,12 @@ async function saveIssueEdit(e) {
   bountySel.addEventListener('change', () => { state.issueBounty = bountySel.value; savePrefs(); renderIssues(); });
   const cveSel = document.getElementById('issueCve');
   cveSel.addEventListener('change', () => { state.issueCve = cveSel.value; savePrefs(); renderIssues(); });
+  document.getElementById('issueSessionClear').addEventListener('click', () => {
+    state.issueSession = null;
+    renderIssues(true);
+    issueSay('Showing all items with your filters.');
+    document.getElementById('issuesSection').focus();
+  });
   sortSel.addEventListener('change', () => { state.issueSort = sortSel.value; savePrefs(); renderIssues(); });
   search.addEventListener('input', () => { state.issueQuery = search.value; renderIssues(); });
   search.addEventListener('keydown', (e) => {
@@ -2464,10 +2606,15 @@ function cardNode(card, inArchive) {
   const draggable = !inArchive && !editingNote;
 
   const selectable = !inArchive && state.selecting;
+  // A card that an issue item's "Show card" just jumped to (issue #54) keeps
+  // its highlight, and stays focusable, across the rebuilds of the next few
+  // seconds; render() puts focus back on it.
+  const flashing = state.flashCard && state.flashCard.id === card.id && Date.now() < state.flashCard.until;
   const node = el('div', {
-    class: 'card' + (selectable && state.selected.has(card.id) ? ' selected' : ''),
+    class: 'card' + (selectable && state.selected.has(card.id) ? ' selected' : '') + (flashing ? ' card-flash' : ''),
     style: 'border-left-color:' + colorOf(card.column),
     draggable: draggable ? 'true' : null,
+    tabindex: flashing ? '-1' : null,
     'data-id': card.id,
   }, []);
 
@@ -2604,6 +2751,20 @@ function cardNode(card, inArchive) {
         : ''));
     badges.appendChild(b);
   });
+  // Issue #54: the tracked items this session found or worked on. A button,
+  // not a link: it changes the view inside the page. The accessible name says
+  // what it does; the title lists the items for a pointer user.
+  const links = Array.isArray(card.issueLinks) ? card.issueLinks : [];
+  if (!inArchive && links.length) {
+    badges.appendChild(el('button', {
+      type: 'button',
+      class: 'badge issue-links',
+      'data-issues-id': card.id,
+      'aria-label': 'Show the ' + plural(links.length, 'tracked item') + ' linked to this session',
+      title: links.map((x) => '• ' + x.title).join('\n'),
+      onclick: () => showIssuesForCard(card),
+    }, ['Issues: ' + links.length]));
+  }
   const stale = !inArchive && isStale(card);
   if (stale) {
     const b = badge('stale', ['💤 ' + relTime(card.lastActiveAt)]);
@@ -2912,6 +3073,10 @@ function render() {
   const active = document.activeElement;
   const keepSelectFocus = active && active.dataset && active.dataset.selectId
     ? active.dataset.selectId : null;
+  // Issue #54: the "Issues: N" button, and a card that "Show card" focused.
+  const keepIssuesFocus = active && active.dataset && active.dataset.issuesId ? active.dataset.issuesId : null;
+  const keepCardFocus = active && active.classList && active.classList.contains('card') && board.contains(active)
+    ? active.dataset.id : null;
   board.innerHTML = '';
   board.classList.toggle('fill', state.fillWidth);
 
@@ -3030,6 +3195,13 @@ function render() {
     const box = Array.from(board.querySelectorAll('.card-select'))
       .find((b) => b.dataset.selectId === keepSelectFocus);
     if (box) box.focus();
+  }
+  if (keepIssuesFocus || keepCardFocus) {
+    const want = keepIssuesFocus || keepCardFocus;
+    const sel = keepIssuesFocus ? '.issue-links' : '.card[tabindex]';
+    const n = Array.from(board.querySelectorAll(sel))
+      .find((b) => (keepIssuesFocus ? b.dataset.issuesId : b.dataset.id) === want);
+    if (n) n.focus();
   }
 
   // An open folder menu outlives the rebuild (it hangs off document.body), but

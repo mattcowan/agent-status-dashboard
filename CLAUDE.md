@@ -171,6 +171,14 @@ lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
                      issueActions() in public/app.js. The CLI has no delete;
                      that is the user's,
                      from the tab, the way Done is.
+                     Session links (issue #54): `sessions` is written only by
+                     link() and a `role` on create/update, never by a patch
+                     (cleanPatch does not know the key). sessionLinks() adds
+                     the source and history sessions at READ time, so old
+                     items need no migration. The join with cards (headline,
+                     folder, branch, card text for `issue notes`) is in
+                     server.js, so this file still never imports the board
+                     store.
 bin/status.js        the one CLI: hook subcommands, Claude subcommands,
                      `issue` (the Issues tab), ensure-server, session
                      resolution

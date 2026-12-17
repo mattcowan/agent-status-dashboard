@@ -25,6 +25,11 @@
 //              [--sort updated|severity|bounty] [--json]
 //              columns: id, kind, status, severity, bounty, project, title
 //              (a flagged item's title starts with "⚑ ")
+//   issue link <id> [--role …] [--note "…"] -> link this session to the item (#54);
+//                                           roles: discovered, verified, fixing,
+//                                           reviewed, reported, mentioned (default)
+//   issue add|set … --role fixing        -> the same link, in the same write
+//   issue notes <id> [--json]            -> each linked session's card text
 //   issue show <id>                      -> the item as JSON
 //   issue prompt <id>                    -> the item's starter prompt only
 //   issue statuses                       -> the status keys for each kind
@@ -425,7 +430,10 @@ async function claudeEnd() {
 const ISSUE_FLAG_FIELDS = ['kind', 'title', 'repo', 'repoUrl', 'product', 'slug', 'foundIn', 'severity',
   'severityLevel', 'bounty', 'bountyProgram', 'bountyUrl',
   'class', 'auth', 'cve', 'cveEligible', 'trackingId', 'fixedIn', 'reportedAt', 'deadline', 'status', 'note',
-  'draftPath', 'localRepo', 'issueUrl', 'prUrl', 'advisoryUrl', 'channel', 'channelUrl', 'triage', 'id'];
+  'draftPath', 'localRepo', 'issueUrl', 'prUrl', 'advisoryUrl', 'channel', 'channelUrl', 'triage', 'id',
+  // Not a stored field: a role links the calling session to the item in the
+  // same write (issue #54). The server refuses it when there is no session.
+  'role'];
 
 function readJsonFile(file) {
   let text;
@@ -562,6 +570,36 @@ async function issueCommand() {
     process.exit(0);
   }
 
+  // Issue #54. `link` records that this session worked on the item, and as
+  // what; `notes` prints what every linked session left on its card, so a new
+  // session can pick up an item without reading old transcripts.
+  if (sub === 'link') {
+    const id = args._[0];
+    if (!id) fail('usage: status.js issue link <id> [--role discovered|verified|fixing|reviewed|reported|mentioned] [--note "…"]');
+    const session = typeof args.session === 'string' ? args.session : envSessionId();
+    if (!session) fail('no session id: run this inside a Claude Code session, or pass --session <id>.');
+    const body = Object.assign({ session: session }, issueWho(args, {}));
+    if (typeof args.role === 'string') body.role = args.role;
+    if (typeof args.note === 'string') body.note = args.note;
+    const r = await request('POST', '/api/issues/' + encodeURIComponent(id) + '/sessions', body);
+    if (!r.ok) fail('not linked: ' + ((r.json && r.json.error) || ('HTTP ' + r.status)));
+    process.stdout.write('[status] ' + (r.json.unchanged ? 'already linked to ' : 'linked to ') + id +
+      ' as ' + (body.role || 'mentioned') + '\n');
+    process.exit(0);
+  }
+
+  if (sub === 'notes') {
+    const id = args._[0];
+    if (!id) fail('usage: status.js issue notes <id>');
+    const r = await request('GET', '/api/issues/' + encodeURIComponent(id) + '/notes');
+    if (!r.ok || !r.json) fail((r.json && r.json.error) || ('HTTP ' + r.status));
+    if (args.json) { process.stdout.write(JSON.stringify(r.json, null, 2) + '\n'); process.exit(0); }
+    const blocks = r.json.sessions.map((s) => s.text);
+    process.stdout.write(r.json.title + ' (' + r.json.id + ')\n' +
+      (blocks.length ? blocks.map((b) => '\n---\n' + b).join('\n') : '\nNo session is linked to this item.') + '\n');
+    process.exit(0);
+  }
+
   if (sub === 'show' || sub === 'prompt') {
     const id = args._[0];
     if (!id) fail('usage: status.js issue ' + sub + ' <id>');
@@ -573,7 +611,7 @@ async function issueCommand() {
     process.exit(0);
   }
 
-  fail('usage: status.js issue <add|set|list|show|prompt|statuses> — see the header of bin/status.js');
+  fail('usage: status.js issue <add|set|link|notes|list|show|prompt|statuses> — see the header of bin/status.js');
 }
 
 async function main() {
