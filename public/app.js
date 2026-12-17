@@ -1347,8 +1347,10 @@ let issuesPending = false;
 let issuesSubText = '';
 let editingIssue = null;
 // The form's values when the edit dialog opened (readIssueForm). A save sends
-// only what differs from these.
+// only what differs from these, plus every field an earlier save attempt in
+// the same dialog sent (issueEditTouched, reset each time the dialog opens).
 let issueEditOpenValues = {};
+let issueEditTouched = new Set();
 // Raised each time the edit dialog opens, so a save that finishes late closes
 // the dialog only if it is still the same edit.
 let issueEditSession = 0;
@@ -1936,6 +1938,7 @@ function openIssueEdit(i) {
   // so the save compares like with like: a textarea folds CRLF to LF and a
   // select shows '' for an unset value.
   issueEditOpenValues = readIssueForm();
+  issueEditTouched = new Set();
   dlg.showModal();
   document.getElementById('issueEditName').focus();
 }
@@ -1969,9 +1972,17 @@ async function saveIssueEdit(e) {
   // ran `issue set --triage …` (or changed the status) undid that change on
   // an unrelated save (PR #70 review). An unchanged field is now left out,
   // and the server keeps what it has.
+  //
+  // A field sent by an earlier attempt in this same dialog stays in the patch
+  // (issueEditTouched), even when its value is now back to the open-time one.
+  // A save can commit and still lose its response; the dialog then stays
+  // open, and a change back to the old value would otherwise be left out,
+  // so the server would keep the first attempt's value and answer
+  // "unchanged" (PR #70 review, round 2).
   const now = readIssueForm();
+  for (const [k, val] of Object.entries(now)) if (val !== issueEditOpenValues[k]) issueEditTouched.add(k);
   const patch = {};
-  for (const [k, val] of Object.entries(now)) if (val !== issueEditOpenValues[k]) patch[k] = val;
+  for (const k of issueEditTouched) patch[k] = now[k];
   const note = document.getElementById('issueEditNote').value;
   if (note) patch.note = note;
   patch.by = 'dashboard';
