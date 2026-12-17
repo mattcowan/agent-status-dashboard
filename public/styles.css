@@ -976,6 +976,47 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
 .project-edit::backdrop { background: rgba(0, 0, 0, .55); }
 .project-edit form { padding: 18px 20px 16px; }
 .project-edit h2 { font-size: 16px; margin: 0 0 2px; overflow-wrap: anywhere; }
+/* Heading left, × right. min-width: 0 lets a long heading wrap instead of
+   pushing the button out of the dialog. */
+.pe-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.pe-head h2 { min-width: 0; }
+/* 32 px square: above the 24 px target-size minimum (WCAG 2.5.8) with room to
+   spare, since this is the only pointer way out besides Cancel. */
+.dialog-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin: -6px -8px 0 0;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.dialog-close:hover { color: var(--text); border-color: var(--border); }
+.dialog-close:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 2px; }
+/* The issue editor's groups. A rule above each legend, so the groups read as
+   sections; the legend is set smaller and muted, so it does not compete with
+   the field labels, which keep their weight. */
+.pe-group { border: 0; border-top: 1px solid var(--border); padding: 10px 0 0; margin: 0 0 6px; min-width: 0; }
+.pe-group legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pe-group legend + * { clear: both; }
+.pe-check { margin: 0; }
+.pe-check input:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 2px; }
+.pe-check-hint { margin: 2px 0 12px; }
 .pe-path {
   margin: 0 0 14px;
   font-size: 11px;
@@ -1077,6 +1118,19 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
 .st-frame-sources textarea[aria-invalid="true"] { border-color: var(--danger-text); }
 .pe-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .pe-actions button:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 2px; }
+/* Save and Cancel stay in view while a tall form scrolls. The dialog element
+   is the scroll box (the UA style caps a modal dialog's height and gives it
+   overflow: auto), so sticky sticks to its bottom edge. The negative margins
+   take the bar to the dialog's edges, over the form's own padding, and the
+   panel background keeps scrolled fields from showing through. */
+.project-edit .pe-actions {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -20px -16px;
+  padding: 10px 20px 16px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
 
 /* Visually hidden but read aloud — used for the table's <caption>. */
 .visually-hidden {
@@ -1141,13 +1195,29 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
 
 .badge.issue-status { color: var(--text); }
 .badge.st-fix-ready, .badge.st-drafted { color: var(--warn-text); border-color: rgba(217,138,0,.4); background: rgba(245,166,35,.12); }
-.badge.st-verified { color: var(--accent-plain); border-color: rgba(76,141,255,.35); background: rgba(76,141,255,.10); }
+/* No tinted background: the blue tint took --accent-plain to 4.34:1 in the
+   light theme (axe, 2026-12-17), under the 4.5:1 that badge text needs. The
+   plain badge background keeps it above. */
+.badge.st-verified { color: var(--accent-plain); border-color: rgba(76,141,255,.35); }
 .badge.sev-critical, .badge.sev-high { color: var(--danger-text); border-color: rgba(231,76,60,.45); background: rgba(231,76,60,.10); }
 .badge.sev-medium { color: var(--warn-text); border-color: rgba(217,138,0,.4); }
 /* The badge text says the level and the bounty state, so color only repeats
    it. Text tokens, which pass 4.5:1 on the panel in both themes. */
 .badge.bounty-eligible { color: var(--cmd-text); border-color: currentColor; font-weight: 600; }
 .badge.bounty-maybe { color: var(--cmd-text); }
+/* Same text tokens as the badges above: the words carry the meaning. */
+.badge.triage { color: var(--warn-text); border-color: currentColor; font-weight: 600; }
+.badge.cve-eligible { color: var(--accent-plain); border-color: currentColor; }
+.issue-triage {
+  margin: 10px 0 0;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn-text);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
 
 .issue-body { padding: 4px 14px 14px; border-top: 1px solid var(--border); }
 .issue-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }

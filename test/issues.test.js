@@ -357,3 +357,58 @@ test('every kind has found and closed, and status keys are unique', () => {
     assert.strictEqual(new Set(keys).size, keys.length, kind);
   }
 });
+
+// cveEligible is the one yes/no field. Only `true` is stored: "no" clears the
+// field, so absent and false are never two spellings of one state.
+test('cveEligible takes a boolean or yes/no words, stores only true, and refuses the rest', () => {
+  const s = freshStore();
+  const id = s.create(Object.assign({ cveEligible: true }, UPSTREAM)).issue.id;
+  assert.strictEqual(s.get(id).cveEligible, true);
+  assert.strictEqual(s.update(id, { cveEligible: 'no' }).issue.cveEligible, undefined);
+  assert.strictEqual(s.update(id, { cveEligible: 'YES' }).issue.cveEligible, true);
+  assert.strictEqual(s.update(id, { cveEligible: false }).issue.cveEligible, undefined);
+  assert.strictEqual(s.update(id, { cve_eligible: '1' }).issue.cveEligible, true);
+  assert.match(s.update(id, { cveEligible: 'ye' }).error, /cveEligible must be yes or no/);
+  assert.match(s.update(id, { cveEligible: 1 }).error, /cveEligible must be yes or no/);
+  assert.match(s.update(id, { cveEligible: { a: 1 } }).error, /cveEligible must be yes or no/);
+  // A boolean on any text field is still refused.
+  assert.match(s.update(id, { summary: true }).error, /summary must be text/);
+});
+
+test('a false cveEligible on an item that never had one writes no history', () => {
+  const s = freshStore();
+  const id = s.create(UPSTREAM).issue.id;
+  assert.strictEqual(s.update(id, { cveEligible: false }).unchanged, true);
+});
+
+test('cveEligible and triage survive a save and reload; a bad stored value is dropped', () => {
+  const file = tmpFile();
+  const a = new IssueStore(file);
+  const id = a.create(Object.assign({ cveEligible: 'yes', triage: 'reporting link is dead' }, UPSTREAM)).issue.id;
+  a.flushSync();
+  const b = new IssueStore(file);
+  b._scheduleSave = () => {};
+  assert.strictEqual(b.get(id).cveEligible, true);
+  assert.strictEqual(b.get(id).triage, 'reporting link is dead');
+
+  const file2 = tmpFile();
+  fs.writeFileSync(file2, JSON.stringify({ version: 1, items: {
+    hand: Object.assign({ cveEligible: 'maybe', triage: 'kept' }, UPSTREAM),
+  } }));
+  const orig = console.error;
+  console.error = () => {};
+  let c;
+  try { c = new IssueStore(file2); } finally { console.error = orig; }
+  assert.strictEqual(c.get('hand').cveEligible, undefined);
+  assert.strictEqual(c.get('hand').triage, 'kept');
+});
+
+test('triage is one line of at most 500 characters, and an empty value clears it', () => {
+  const s = freshStore();
+  const id = s.create(Object.assign({ triage: 'dead\nlink' }, UPSTREAM)).issue.id;
+  assert.strictEqual(s.get(id).triage, 'dead link');
+  assert.match(s.update(id, { triage: 'x'.repeat(501) }).error, /triage is longer than 500/);
+  const r = s.update(id, { triage: '' });
+  assert.strictEqual(r.issue.triage, undefined);
+  assert.match(r.issue.history[r.issue.history.length - 1].text, /changed triage/);
+});

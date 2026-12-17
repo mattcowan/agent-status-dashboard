@@ -59,6 +59,7 @@ const state = {
   issueStatus: 'open',     // 'open' | '' | a status key (persisted)
   issueProject: '',        // '' | a repo or slug the items carry (persisted)
   issueBounty: '',         // '' | 'eligible' | 'maybe' | 'ineligible' | 'none' (persisted)
+  issueCve: '',            // '' | 'eligible' | 'hunt' | 'unmarked' (persisted)
   issueSort: 'updated',    // 'updated' | 'severity' | 'bounty' (persisted)
   issueQuery: '',
   openIssues: new Set(),   // ids whose <details> is open, kept across rebuilds
@@ -107,6 +108,7 @@ function loadPrefs() {
     state.view = ['board', 'projects', 'archive', 'issues'].includes(p.view) ? p.view : 'board';
     state.issueKind = ['bug', 'upstream', 'security'].includes(p.issueKind) ? p.issueKind : '';
     state.issueBounty = ['eligible', 'maybe', 'ineligible', 'none'].includes(p.issueBounty) ? p.issueBounty : '';
+    state.issueCve = ['eligible', 'hunt', 'unmarked'].includes(p.issueCve) ? p.issueCve : '';
     state.issueSort = ['updated', 'severity', 'bounty'].includes(p.issueSort) ? p.issueSort : 'updated';
     // Built from the items, like the status keys: shape only here, and
     // renderIssueProjectFilter() drops a project no item carries any more.
@@ -129,7 +131,7 @@ function savePrefs() {
     const expanded = state.cards.length
       ? Array.from(state.expanded).filter((id) => onBoard.has(id))
       : Array.from(state.expanded);
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ fillWidth: state.fillWidth, showDone: state.showDone, notify: state.notify, life: state.life, cmd: state.cmd, boardSort: state.boardSort, boardSortDir: state.boardSortDir, projectSort: state.projectSort, projectSortDir: state.projectSortDir, view: state.view, issueKind: state.issueKind, issueStatus: state.issueStatus, issueProject: state.issueProject, issueBounty: state.issueBounty, issueSort: state.issueSort, expanded }));
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ fillWidth: state.fillWidth, showDone: state.showDone, notify: state.notify, life: state.life, cmd: state.cmd, boardSort: state.boardSort, boardSortDir: state.boardSortDir, projectSort: state.projectSort, projectSortDir: state.projectSortDir, view: state.view, issueKind: state.issueKind, issueStatus: state.issueStatus, issueProject: state.issueProject, issueBounty: state.issueBounty, issueCve: state.issueCve, issueSort: state.issueSort, expanded }));
   } catch (_) { /* best effort */ }
 }
 
@@ -1239,9 +1241,11 @@ function collectLinkRows() {
     li.querySelector('.pe-link-label').focus();
   });
   document.getElementById('projectEditCancel').addEventListener('click', () => dlg.close());
+  document.getElementById('projectEditClose').addEventListener('click', () => dlg.close());
   // No close on backdrop click, deliberately: a text selection started in an
   // input and released outside the form dispatches its click on the <dialog>
-  // itself, which would throw away whatever was typed. Escape and Cancel close.
+  // itself, which would throw away whatever was typed. Escape, × and Cancel
+  // close.
   dlg.addEventListener('close', () => {
     const key = editingProject ? projectKey(editingProject) : '';
     editingProject = null;
@@ -1309,6 +1313,7 @@ const ISSUE_FIELDS = [
   ['bountyNotes', 'Bounty notes', 'text'],
   ['class', 'Class'],
   ['auth', 'Access needed'],
+  ['cveEligible', 'CVE eligible', 'bool'],
   ['cve', 'CVE'],
   ['trackingId', 'Tracking id'],
   ['reportedAt', 'Reported on'],
@@ -1326,6 +1331,9 @@ const ISSUE_FIELDS = [
   ['workaround', 'Local workaround', 'text'],
   ['localMitigation', 'Local mitigation', 'text'],
   ['channel', 'Reporting channel', 'text'],
+  // Shown for every kind: a security item also has an "Open reporting channel"
+  // button, but a bug or upstream item has no other place that shows it.
+  ['channelUrl', 'Reporting channel link', 'text'],
   ['poc', 'Proof of concept files', 'text'],
   ['draftPath', 'Draft file', 'file'],
   ['localRepo', 'Local checkout', 'folder'],
@@ -1477,7 +1485,11 @@ function renderIssueStatusFilter() {
       labels.set(s.key, have);
     }
   }
-  let html = '<option value="open">Open</option><option value="">Any status</option>';
+  // "triage" is not a status key of any kind: it lists the items with a
+  // triage flag, whatever their status. It sits here, not in a select of its
+  // own, because "what needs me" is the question this filter answers.
+  let html = '<option value="open">Open</option><option value="">Any status</option>' +
+    '<option value="triage">Needs triage</option>';
   labels.forEach((l, key) => {
     html += '<option value="' + escapeHtml(key) + '">' + escapeHtml(l.join(' / ')) + '</option>';
   });
@@ -1491,12 +1503,16 @@ function renderIssueStatusFilter() {
 function issueMatches(i) {
   if (state.issueKind && i.kind !== state.issueKind) return false;
   if (state.issueStatus === 'open' && issueIsDone(i)) return false;
-  if (state.issueStatus && state.issueStatus !== 'open' && i.status !== state.issueStatus) return false;
+  if (state.issueStatus === 'triage' && !i.triage) return false;
+  if (state.issueStatus && state.issueStatus !== 'open' && state.issueStatus !== 'triage' && i.status !== state.issueStatus) return false;
   if (state.issueProject && issueProjectKey(i) !== state.issueProject) return false;
   if (state.issueBounty === 'none' ? !!i.bounty : state.issueBounty && i.bounty !== state.issueBounty) return false;
+  if (state.issueCve === 'eligible' && !i.cveEligible) return false;
+  if (state.issueCve === 'hunt' && (!i.cveEligible || i.cve)) return false;
+  if (state.issueCve === 'unmarked' && i.cveEligible) return false;
   const q = state.issueQuery.trim().toLowerCase();
   if (q) {
-    const hay = [i.id, i.title, i.repo, i.slug, i.product, i.foundIn, i.class, i.cve, i.severity, i.bountyProgram].join(' ').toLowerCase();
+    const hay = [i.id, i.title, i.repo, i.slug, i.product, i.foundIn, i.class, i.cve, i.severity, i.bountyProgram, i.triage].join(' ').toLowerCase();
     if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
   }
   return true;
@@ -1773,6 +1789,10 @@ function issueFieldList(i) {
       dd = el('dd', {}, [richText(v)]);
     } else if (type === 'severities' || type === 'bounty') {
       dd = el('dd', {}, [issueMetaLabel(type, v)]);
+    } else if (type === 'bool') {
+      // Only `true` is ever stored (lib/issues.js cleanBool), and the loop
+      // skips a falsy value, so this branch only ever says yes.
+      dd = el('dd', {}, ['Yes']);
     } else {
       dd = el('dd', {}, [v]);
     }
@@ -1809,13 +1829,21 @@ function issueNode(i) {
     : i.severity ? badge('sev', ['Severity: ' + i.severity]) : null;
   const bounty = i.bounty ? badge('bounty bounty-' + i.bounty, ['Bounty: ' + issueMetaLabel('bounty', i.bounty)]) : null;
   const where = i.repo || i.slug || i.product;
+  // "CVE eligible" only while no CVE id is recorded: once one is, the find has
+  // its CVE and the badge would point at work that is done.
+  const cve = i.cve ? badge('', [i.cve.length > 24 ? 'CVE recorded' : i.cve])
+    : i.cveEligible ? badge('cve-eligible', ['CVE eligible']) : null;
   details.appendChild(el('summary', { 'data-focus-key': 'sum:' + i.id }, [
     el('span', { class: 'issue-kind' }, [ISSUE_KIND_LABELS[i.kind] || i.kind]),
     el('span', { class: 'issue-title' }, [i.title]),
     el('span', { class: 'issue-meta' }, [
+      // First, so a flagged item stands out in a long list. The reason is in
+      // the open item; the badge says only that there is one.
+      i.triage ? badge('triage', ['⚑ Needs triage']) : null,
       badge('issue-status st-' + i.status, [issueStatusLabel(i.kind, i.status)]),
       sev,
       bounty,
+      cve,
       where ? badge('', [where]) : null,
       i.issueUrl ? badge('', ['issue filed']) : null,
       i.prUrl ? badge('', ['PR open']) : null,
@@ -1823,6 +1851,7 @@ function issueNode(i) {
     ]),
   ]));
   const body = el('div', { class: 'issue-body' }, [
+    i.triage ? el('p', { class: 'issue-triage' }, [el('strong', {}, ['⚑ Needs triage: ']), i.triage]) : null,
     issueActions(i),
     issueStatusForm(i),
     i.starterPrompt ? el('details', { class: 'issue-draft' }, [
@@ -1880,9 +1909,15 @@ function openIssueEdit(i) {
   (state.issueMeta.severities || []).forEach((s) => sevSel.appendChild(el('option', { value: s.key }, [s.label])));
   sevSel.value = i.severityLevel || '';
   document.getElementById('issueEditSeverityHint').textContent = i.severity ? 'Severity text: ' + i.severity : '';
+  set('issueEditTriage', i.triage);
+  set('issueEditChannel', i.channel);
+  set('issueEditChannelUrl', i.channelUrl);
   set('issueEditBounty', i.bounty);
   set('issueEditBountyProgram', i.bountyProgram);
   set('issueEditBountyUrl', i.bountyUrl);
+  document.getElementById('issueEditCveEligible').checked = !!i.cveEligible;
+  set('issueEditCve', i.cve);
+  set('issueEditFixedIn', i.fixedIn);
   set('issueEditIssueUrl', i.issueUrl);
   set('issueEditPrUrl', i.prUrl);
   set('issueEditAdvisoryUrl', i.advisoryUrl);
@@ -1910,8 +1945,11 @@ async function saveIssueEdit(e) {
   try {
     r = await api('POST', '/api/issues/' + encodeURIComponent(editingIssue.id), {
       title: v('issueEditName'), status: v('issueEditStatus'), repo: v('issueEditRepo'), slug: v('issueEditSlug'),
-      severityLevel: v('issueEditSeverityLevel'), bounty: v('issueEditBounty'),
+      severityLevel: v('issueEditSeverityLevel'), triage: v('issueEditTriage'),
+      channel: v('issueEditChannel'), channelUrl: v('issueEditChannelUrl'), bounty: v('issueEditBounty'),
       bountyProgram: v('issueEditBountyProgram'), bountyUrl: v('issueEditBountyUrl'),
+      cveEligible: document.getElementById('issueEditCveEligible').checked,
+      cve: v('issueEditCve'), fixedIn: v('issueEditFixedIn'),
       issueUrl: v('issueEditIssueUrl'), prUrl: v('issueEditPrUrl'), advisoryUrl: v('issueEditAdvisoryUrl'),
       notes: v('issueEditNotes'), starterPrompt: v('issueEditPrompt'), note: v('issueEditNote'),
       by: 'dashboard',
@@ -1923,9 +1961,15 @@ async function saveIssueEdit(e) {
     errEl.textContent = (r.json && r.json.error) || 'The item could not be saved.';
     // Put focus on the box the message names, when it names one.
     const msg = errEl.textContent;
+    // channelUrl before channel, and bountyUrl before bountyProgram: each
+    // test must not match the longer field's message first.
     const target = /^title/.test(msg) ? 'issueEditName' : /^repo/.test(msg) ? 'issueEditRepo'
       : /^slug/.test(msg) ? 'issueEditSlug' : /bountyUrl/.test(msg) ? 'issueEditBountyUrl'
       : /^bountyProgram/.test(msg) ? 'issueEditBountyProgram'
+      : /^triage/.test(msg) ? 'issueEditTriage'
+      : /channelUrl/.test(msg) ? 'issueEditChannelUrl' : /^channel/.test(msg) ? 'issueEditChannel'
+      : /^cveEligible/.test(msg) ? 'issueEditCveEligible' : /^cve/.test(msg) ? 'issueEditCve'
+      : /^fixedIn/.test(msg) ? 'issueEditFixedIn'
       : /issueUrl/.test(msg) ? 'issueEditIssueUrl' : /prUrl/.test(msg) ? 'issueEditPrUrl'
       : /advisoryUrl/.test(msg) ? 'issueEditAdvisoryUrl' : /^status/.test(msg) ? 'issueEditStatus' : null;
     if (target) document.getElementById(target).focus();
@@ -1953,6 +1997,8 @@ async function saveIssueEdit(e) {
   const sortSel = document.getElementById('issueSort');
   projectSel.addEventListener('change', () => { state.issueProject = projectSel.value; savePrefs(); renderIssues(); });
   bountySel.addEventListener('change', () => { state.issueBounty = bountySel.value; savePrefs(); renderIssues(); });
+  const cveSel = document.getElementById('issueCve');
+  cveSel.addEventListener('change', () => { state.issueCve = cveSel.value; savePrefs(); renderIssues(); });
   sortSel.addEventListener('change', () => { state.issueSort = sortSel.value; savePrefs(); renderIssues(); });
   search.addEventListener('input', () => { state.issueQuery = search.value; renderIssues(); });
   search.addEventListener('keydown', (e) => {
@@ -1972,6 +2018,7 @@ async function saveIssueEdit(e) {
   const dlg = document.getElementById('issueEditDialog');
   document.getElementById('issueEditForm').addEventListener('submit', saveIssueEdit);
   document.getElementById('issueEditCancel').addEventListener('click', () => dlg.close());
+  document.getElementById('issueEditClose').addEventListener('click', () => dlg.close());
   dlg.addEventListener('close', () => {
     const id = editingIssue ? editingIssue.id : '';
     editingIssue = null;
@@ -3522,6 +3569,7 @@ function watchedWindows() {
   const dlg = document.getElementById('settingsDialog');
   document.getElementById('settingsOpen').addEventListener('click', openSettings);
   document.getElementById('settingsCancel').addEventListener('click', () => dlg.close());
+  document.getElementById('settingsClose').addEventListener('click', () => dlg.close());
   const frameOn = document.getElementById('settingFraming');
   const frameList = document.getElementById('settingFramingSources');
   frameOn.addEventListener('change', () => { frameList.disabled = !frameOn.checked; });
@@ -3865,6 +3913,7 @@ function setView(which) {
     // options arrive (renderIssueStatusFilter).
     document.getElementById('issueKind').value = state.issueKind;
     document.getElementById('issueBounty').value = state.issueBounty;
+    document.getElementById('issueCve').value = state.issueCve;
     document.getElementById('issueSort').value = state.issueSort;
     refreshIssues();
   }
