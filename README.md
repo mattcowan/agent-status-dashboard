@@ -132,6 +132,14 @@ node bin/status.js url    # print the dashboard URL
 Port is `4787` by default; override with the `PORT` env var or by writing a
 number into `data/server.port`.
 
+**After you update the code, restart the server.** The running server keeps
+the code it started with, and `ensure-server` does not replace a server that
+answers. The page files load from the folder on each request, so an old server
+can show a new page. An old server ignores item fields it does not know. Its
+next save writes the whole issues file, which removes those fields from every
+item. To restart, stop the process in
+`data/server.pid`, then run `node bin/status.js ensure-server`.
+
 ## The CLI (what Claude calls)
 
 ```sh
