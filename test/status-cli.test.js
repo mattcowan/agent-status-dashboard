@@ -7,7 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { parseArgs, issueFlags, cveFilter } = require('../bin/status');
+const { parseArgs, issueFlags, cveFilter, roleLinkMissing } = require('../bin/status');
 
 const flags = (argv) => issueFlags(parseArgs(argv));
 
@@ -41,4 +41,16 @@ test('--cve takes eligible, hunt or unmarked, and nothing an object inherits', (
   for (const bad of ['constructor', '__proto__', 'toString', 'hasOwnProperty', '', 'Eligible', true, undefined]) {
     assert.strictEqual(cveFilter(bad), null, String(bad));
   }
+});
+
+test('a --role the server did not store is reported, a stored one is not', () => {
+  // PR #73 review: a server older than the role feature drops the role, still
+  // writes the rest and answers 200. The CLI now checks the returned item.
+  const body = { role: 'Fixing', session: 'sess-a' };
+  assert.strictEqual(roleLinkMissing(body, { sessions: [{ session: 'sess-a', role: 'fixing' }] }), false);
+  assert.strictEqual(roleLinkMissing(body, { sessions: [{ session: 'sess-a', role: 'verified' }] }), true);
+  assert.strictEqual(roleLinkMissing(body, {}), true, 'an old server returns no sessions at all');
+  // Nothing to check without a role or without a session.
+  assert.strictEqual(roleLinkMissing({ session: 'sess-a' }, {}), false);
+  assert.strictEqual(roleLinkMissing({ role: 'fixing' }, {}), false);
 });

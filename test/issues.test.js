@@ -423,8 +423,8 @@ test('sessionLinks: the adder is "discovered", a history-only session is "update
   s.link(id, { session: 'sess-c', role: 'fixing' }, { session: 'sess-c' });
   const rows = Object.fromEntries(sessionLinks(s.get(id)).map((r) => [r.session, r.roles]));
   assert.deepStrictEqual(rows, { 'sess-a': ['discovered'], 'sess-b': ['updated'], 'sess-c': ['fixing'] });
-  // Newest first: sess-c linked last.
-  assert.strictEqual(sessionLinks(s.get(id))[0].session, 'sess-c');
+  // The order is tested with fixed times below: these writes can share a
+  // millisecond, and then the order would depend on the clock (PR #73 review).
   // An item with no sessions anywhere has no rows.
   assert.deepStrictEqual(sessionLinks(freshStore().create(UPSTREAM).issue), []);
 });
@@ -491,4 +491,53 @@ test('load keeps good session links and drops bad ones, with the rest of the ite
   assert.ok(errors.some((m) => /linked — sessions\[1\]: role must be one of/.test(m)), errors.join('\n'));
   assert.ok(errors.some((m) => /linked — sessions\[2\]: no valid date/.test(m)), errors.join('\n'));
   assert.ok(errors.some((m) => /notalist — sessions: not a list/.test(m)), errors.join('\n'));
+});
+
+test('sessionLinks orders sessions newest first by instant, not by the text of the time', () => {
+  // PR #73 review: "…T10:00:00+02:00" is 08:00Z, older than "…T09:00:00Z",
+  // but sorts after it as text. Fixed times, so the order does not depend on
+  // the clock.
+  const issue = {
+    source: { session: 'sess-a' },
+    createdAt: '2026-12-01T07:00:00Z',
+    sessions: [{ session: 'sess-c', role: 'fixing', at: '2026-12-01T09:00:00Z' }],
+    history: [
+      { at: '2026-12-01T07:00:00Z', session: 'sess-a' },
+      { at: '2026-12-01T10:00:00+02:00', session: 'sess-b' },
+    ],
+  };
+  const rows = sessionLinks(issue);
+  assert.deepStrictEqual(rows.map((r) => r.session), ['sess-c', 'sess-b', 'sess-a']);
+  // The time shown is the instant, in UTC.
+  assert.strictEqual(rows[1].at, '2026-12-01T08:00:00.000Z');
+});
+
+test('a link time from the file is stored as ISO UTC', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify({ version: 1, items: {
+    linked: Object.assign({ sessions: [{ session: 'sess-a', role: 'fixing', at: '2026-12-01T10:00:00+02:00' }] }, UPSTREAM),
+  } }));
+  const s = new IssueStore(file);
+  s._scheduleSave = () => {};
+  assert.strictEqual(s.get('linked').sessions[0].at, '2026-12-01T08:00:00.000Z');
+});
+
+test('a stored role that is not text drops that link, not the store', () => {
+  // PR #73 review: String() on { toString: null } threw from loadIssue(), and
+  // the dashboard could not start.
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify({ version: 1, items: {
+    linked: Object.assign({ sessions: [
+      { session: 'sess-a', role: { toString: null }, at: '2026-12-01T00:00:00Z' },
+      { session: 'sess-b', role: 'verified', at: '2026-12-01T00:00:00Z' },
+    ] }, UPSTREAM),
+  } }));
+  const orig = console.error;
+  console.error = () => {};
+  let s;
+  try { s = new IssueStore(file); } finally { console.error = orig; }
+  assert.deepStrictEqual(s.get('linked').sessions.map((l) => l.session), ['sess-b']);
+  // And through link(): a 400-style error, not a throw.
+  assert.match(s.link('linked', { session: 'sess-c', role: { toString: null } }).error, /role must be text/);
+  assert.match(s.link('linked', { session: 'sess-c', role: 7 }).error, /role must be text/);
 });

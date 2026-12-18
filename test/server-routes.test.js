@@ -452,6 +452,8 @@ test('session links: link, join with the card, board issueLinks, notes, and the 
   assert.match(one.text, /Card text:\nCard body text/);
   const two = notes.json.sessions.find((s) => s.session === 'link-sess-2');
   assert.match(two.text, /has no card/);
+  // A session with no card still shows its link note (PR #73 review).
+  assert.match(two.text, /Link notes: branch fix\/x/);
 });
 
 test('a role on an update links the calling session; without a session it is refused', async () => {

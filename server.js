@@ -107,6 +107,9 @@ function sessionNotesText(row) {
   const roles = row.roles.join(', ');
   if (!c) {
     lines.push('Session ' + row.session + ' (' + roles + ') has no card on the board or in the archive.');
+    // The link's own notes are all there is for such a session, so they must
+    // not be dropped with the card fields (PR #73 review).
+    if (row.notes.length) lines.push('Link notes: ' + row.notes.join('; '));
     return lines.join('\n');
   }
   lines.push((c.headline || 'Session ' + row.session) + ' (' + roles + ')');

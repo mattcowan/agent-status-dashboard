@@ -1270,13 +1270,46 @@ function collectLinkRows() {
   });
 })();
 
-async function refreshArchive() {
-  const data = (await api('GET', '/api/archive')).json;
-  const list = document.getElementById('archiveList');
-  list.innerHTML = '';
-  const cards = (data && data.cards) || [];
-  if (!cards.length) { list.appendChild(el('div', { class: 'col-empty', text: 'Nothing archived yet.' }, [])); return; }
-  cards.forEach((c) => list.appendChild(cardNode(c, true)));
+// The archive load in progress, so a caller that needs the list drawn (an
+// issue item's "Show card", issue #54) awaits the load setView('archive')
+// already started instead of starting a second one. Two loads raced: the one
+// that finished last rebuilt the list and removed the card that had just been
+// focused (PR #73 review). Each load gets a number, and only the newest one
+// draws.
+let archiveLoad = Promise.resolve();
+let archiveSeq = 0;
+function refreshArchive() {
+  const seq = ++archiveSeq;
+  archiveLoad = (async () => {
+    let data = null;
+    try { data = (await api('GET', '/api/archive')).json; } catch (_) { /* keep the list */ }
+    if (seq !== archiveSeq) return;
+    const list = document.getElementById('archiveList');
+    // A rebuild must not drop focus from a card (a "Show card" jump focuses
+    // one): note it first, and put it back on the new node afterwards, as
+    // render() does for the board.
+    const active = document.activeElement;
+    const keep = active && active.classList && active.classList.contains('card') && list.contains(active)
+      ? active.dataset.id : null;
+    list.innerHTML = '';
+    const cards = (data && data.cards) || [];
+    if (!cards.length) { list.appendChild(el('div', { class: 'col-empty', text: 'Nothing archived yet.' }, [])); return; }
+    cards.forEach((c) => list.appendChild(cardNode(c, true)));
+    if (keep) focusCardIn(list, keep);
+  })();
+  return archiveLoad;
+}
+
+// Focus the card with this id in `container`, making it focusable first: a
+// card is not in the Tab order, and the highlight that gives a jumped-to card
+// its tabindex lasts only a few seconds, while keyboard focus must stay where
+// it is for as long as the user leaves it there.
+function focusCardIn(container, id) {
+  const n = Array.from(container.querySelectorAll('.card')).find((c) => c.dataset.id === id);
+  if (!n) return false;
+  n.setAttribute('tabindex', '-1');
+  n.focus();
+  return true;
 }
 
 // ---------- issues tab (issue #48) ----------
@@ -1878,9 +1911,13 @@ function showIssuesForCard(card) {
 // the quote itself is impossible on Windows), and pasting the command would
 // run what the name says. So a folder with one of those characters is left
 // out, and the person cds there by hand (Copy notes prints the folder). A
-// backslash is harmless once " $ and ` are excluded. The session id is safe
-// as it is: the server only stores [A-Za-z0-9-].
-const UNSAFE_IN_QUOTES = /["$`!%\r\n]/;
+// backslash inside the name is harmless once " $ and ` are excluded; one at
+// the end is not (below). The session id is safe as it is: the server only
+// stores [A-Za-z0-9-].
+//
+// A folder that ends in a backslash ("C:\") is left out too: in bash, \"
+// escapes the closing quote, and the command does not parse (PR #73 review).
+const UNSAFE_IN_QUOTES = /["$`!%\r\n]|\\$/;
 function resumeCommand(row) {
   const folder = row.card && row.card.project;
   const cd = folder && !UNSAFE_IN_QUOTES.test(folder) ? 'cd "' + folder + '" && ' : '';
@@ -1902,25 +1939,31 @@ async function copySessionNotes(i, row) {
 // worse than saying so.
 async function showLinkedCard(row) {
   const id = row.session;
-  if (row.card.archived) {
-    setView('archive');
-    await refreshArchive();
-  } else {
-    setView('board');
-    render();
-  }
-  const panel = document.getElementById(row.card.archived ? 'archiveList' : 'boardView');
+  const target = row.card.archived ? 'archive' : 'board';
+  setView(target);
+  // setView('archive') starts the archive load; wait for that one rather than
+  // start another (see refreshArchive). The board is drawn from state.
+  if (target === 'archive') await archiveLoad;
+  else render();
+  // The user may have moved to another tab during the wait. Then there is
+  // nothing to jump to, and the tab they chose is left alone.
+  if (state.view !== target) return;
+  const panel = document.getElementById(target === 'archive' ? 'archiveList' : 'boardView');
   const node = Array.from(panel.querySelectorAll('.card')).find((n) => n.dataset.id === id);
   if (!node) {
     setView('issues');
-    issueSay('That card is on the ' + (row.card.archived ? 'Archive' : 'Board') + ' tab, but a filter hides it.');
+    issueSay(target === 'archive'
+      ? 'That card is no longer in the Archive.'
+      : 'That card is on the Board tab, but a filter hides it.');
+    // setView('board') hid the panel that held the Show card button, so focus
+    // fell to the page. Put it on the Issues panel, where the message is.
+    document.getElementById('issuesSection').focus();
     return;
   }
   state.flashCard = { id: id, until: Date.now() + 8000 };
   node.classList.add('card-flash');
-  node.setAttribute('tabindex', '-1');
   node.scrollIntoView({ block: 'center' });
-  node.focus();
+  focusCardIn(panel, id);
 }
 
 function issueSessions(i) {
@@ -3231,13 +3274,13 @@ function render() {
       .find((b) => b.dataset.selectId === keepSelectFocus);
     if (box) box.focus();
   }
-  if (keepIssuesFocus || keepCardFocus) {
-    const want = keepIssuesFocus || keepCardFocus;
-    const sel = keepIssuesFocus ? '.issue-links' : '.card[tabindex]';
-    const n = Array.from(board.querySelectorAll(sel))
-      .find((b) => (keepIssuesFocus ? b.dataset.issuesId : b.dataset.id) === want);
+  if (keepIssuesFocus) {
+    const n = Array.from(board.querySelectorAll('.issue-links')).find((b) => b.dataset.issuesId === keepIssuesFocus);
     if (n) n.focus();
   }
+  // Any focused card, not only one that still has the highlight's tabindex:
+  // the highlight ends after a few seconds, focus does not (PR #73 review).
+  if (keepCardFocus) focusCardIn(board, keepCardFocus);
 
   // An open folder menu outlives the rebuild (it hangs off document.body), but
   // its card may have moved column or row — re-park it on the fresh badge.

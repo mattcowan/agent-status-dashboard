@@ -463,6 +463,22 @@ function issueFlags(args) {
   return out;
 }
 
+// True when `body` asked to link a session with a role and the item the server
+// returned has no such link. A server older than the role feature drops the
+// unknown `role` key, still writes the rest, and answers 200, so without this
+// check the CLI reported success for a link that was never made (PR #73
+// review). A role the server refused never gets here: that is a 400.
+function roleLinkMissing(body, issue) {
+  const role = body && typeof body.role === 'string' ? body.role.trim().toLowerCase() : '';
+  const session = body && typeof body.session === 'string' ? body.session : '';
+  if (!role || !session) return false;
+  const links = issue && Array.isArray(issue.sessions) ? issue.sessions : [];
+  return !links.some((l) => l && l.session === session && l.role === role);
+}
+
+const ROLE_IGNORED = 'the server did not store the session link (--role). It is probably older than ' +
+  'this CLI: restart it (stop the process in data/server.pid, then run ensure-server).';
+
 // The same three choices as the tab's CVE filter, as a filter callback, or
 // null for anything else. "hunt" is the working list: marked eligible and no
 // CVE id recorded yet. An own-key lookup: a plain `table[choice]` also found
@@ -512,9 +528,14 @@ async function issueCommand() {
     }
     let failed = 0;
     for (const item of items) {
-      const r = await request('POST', '/api/issues', Object.assign({}, item, issueWho(args, item)));
+      const body = Object.assign({}, item, issueWho(args, item));
+      const r = await request('POST', '/api/issues', body);
       if (r.ok && r.json && r.json.issue) {
         process.stdout.write('[status] added ' + r.json.issue.id + ' (' + r.json.issue.status + ') — ' + r.json.issue.title + '\n');
+        if (roleLinkMissing(body, r.json.issue)) {
+          failed++;
+          process.stderr.write('[status] ' + r.json.issue.id + ': ' + ROLE_IGNORED + '\n');
+        }
       } else {
         failed++;
         const title = item && item.title ? ' "' + String(item.title).slice(0, 60) + '"' : '';
@@ -534,9 +555,11 @@ async function issueCommand() {
       if (!r.value || typeof r.value !== 'object' || Array.isArray(r.value)) fail(args.file + ' must hold one JSON object.');
       patch = Object.assign({}, r.value, patch);
     }
-    const r = await request('POST', '/api/issues/' + encodeURIComponent(id), Object.assign(patch, issueWho(args, patch)));
+    const body = Object.assign(patch, issueWho(args, patch));
+    const r = await request('POST', '/api/issues/' + encodeURIComponent(id), body);
     if (!r.ok) fail('not changed: ' + ((r.json && r.json.error) || ('HTTP ' + r.status)));
     process.stdout.write('[status] ' + (r.json.unchanged ? 'no change to ' : 'updated ') + id + ' (' + r.json.issue.status + ')\n');
+    if (roleLinkMissing(body, r.json.issue)) fail(id + ': ' + ROLE_IGNORED);
     process.exit(0);
   }
 
@@ -675,4 +698,4 @@ async function main() {
 // server.js makes with createServer() and main().
 if (require.main === module) main();
 
-module.exports = { parseArgs, issueFlags, cveFilter };
+module.exports = { parseArgs, issueFlags, cveFilter, roleLinkMissing };

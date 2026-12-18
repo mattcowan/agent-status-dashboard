@@ -932,6 +932,8 @@ set, the row shows the CVE id. An open item shows:
 - The history.
 
 A card on the board shows **Issues: N** when N items link to its session.
+N counts every linked item, in any status, also an item that the session
+only changed.
 Select it to see only those items on the Issues tab. A bar above the list says
 that the other filters are off. Select **Show all items** to go back to your
 filters. This view is not remembered.
