@@ -1354,6 +1354,11 @@ let issuesSig = '';
 let issuesPending = false;
 let issuesSubText = '';
 let editingIssue = null;
+// The form's values when the edit dialog opened (readIssueForm). A save sends
+// only what differs from these, plus every field an earlier save attempt in
+// the same dialog sent (issueEditTouched, reset each time the dialog opens).
+let issueEditOpenValues = {};
+let issueEditTouched = new Set();
 // Raised each time the edit dialog opens, so a save that finishes late closes
 // the dialog only if it is still the same edit.
 let issueEditSession = 0;
@@ -2065,8 +2070,30 @@ function openIssueEdit(i) {
   ((state.issueMeta.statuses || {})[i.kind] || []).forEach((s) => sel.appendChild(el('option', { value: s.key }, [s.label])));
   sel.value = i.status;
   document.getElementById('issueEditError').textContent = '';
+  // What the form showed at open, read back from the controls (not from `i`),
+  // so the save compares like with like: a textarea folds CRLF to LF and a
+  // select shows '' for an unset value.
+  issueEditOpenValues = readIssueForm();
+  issueEditTouched = new Set();
   dlg.showModal();
   document.getElementById('issueEditName').focus();
+}
+
+// The edit form's values, keyed by the item field each control edits. The
+// history note is not here: it is not a field, and it is sent whenever it is
+// filled in.
+function readIssueForm() {
+  const v = (id) => document.getElementById(id).value;
+  return {
+    title: v('issueEditName'), status: v('issueEditStatus'), repo: v('issueEditRepo'), slug: v('issueEditSlug'),
+    severityLevel: v('issueEditSeverityLevel'), triage: v('issueEditTriage'),
+    channel: v('issueEditChannel'), channelUrl: v('issueEditChannelUrl'), bounty: v('issueEditBounty'),
+    bountyProgram: v('issueEditBountyProgram'), bountyUrl: v('issueEditBountyUrl'),
+    cveEligible: document.getElementById('issueEditCveEligible').checked,
+    cve: v('issueEditCve'), fixedIn: v('issueEditFixedIn'),
+    issueUrl: v('issueEditIssueUrl'), prUrl: v('issueEditPrUrl'), advisoryUrl: v('issueEditAdvisoryUrl'),
+    notes: v('issueEditNotes'), starterPrompt: v('issueEditPrompt'),
+  };
 }
 
 async function saveIssueEdit(e) {
@@ -2075,21 +2102,29 @@ async function saveIssueEdit(e) {
   const errEl = document.getElementById('issueEditError');
   if (!editingIssue) { dlg.close(); return; }
   const session = issueEditSession;
-  const v = (id) => document.getElementById(id).value;
   errEl.textContent = '';
+  // Only the fields changed since the dialog opened. Sending every field put
+  // back the values read at open time, so a dialog left open while a session
+  // ran `issue set --triage …` (or changed the status) undid that change on
+  // an unrelated save (PR #70 review). An unchanged field is now left out,
+  // and the server keeps what it has.
+  //
+  // A field sent by an earlier attempt in this same dialog stays in the patch
+  // (issueEditTouched), even when its value is now back to the open-time one.
+  // A save can commit and still lose its response; the dialog then stays
+  // open, and a change back to the old value would otherwise be left out,
+  // so the server would keep the first attempt's value and answer
+  // "unchanged" (PR #70 review, round 2).
+  const now = readIssueForm();
+  for (const [k, val] of Object.entries(now)) if (val !== issueEditOpenValues[k]) issueEditTouched.add(k);
+  const patch = {};
+  for (const k of issueEditTouched) patch[k] = now[k];
+  const note = document.getElementById('issueEditNote').value;
+  if (note) patch.note = note;
+  patch.by = 'dashboard';
   let r;
   try {
-    r = await api('POST', '/api/issues/' + encodeURIComponent(editingIssue.id), {
-      title: v('issueEditName'), status: v('issueEditStatus'), repo: v('issueEditRepo'), slug: v('issueEditSlug'),
-      severityLevel: v('issueEditSeverityLevel'), triage: v('issueEditTriage'),
-      channel: v('issueEditChannel'), channelUrl: v('issueEditChannelUrl'), bounty: v('issueEditBounty'),
-      bountyProgram: v('issueEditBountyProgram'), bountyUrl: v('issueEditBountyUrl'),
-      cveEligible: document.getElementById('issueEditCveEligible').checked,
-      cve: v('issueEditCve'), fixedIn: v('issueEditFixedIn'),
-      issueUrl: v('issueEditIssueUrl'), prUrl: v('issueEditPrUrl'), advisoryUrl: v('issueEditAdvisoryUrl'),
-      notes: v('issueEditNotes'), starterPrompt: v('issueEditPrompt'), note: v('issueEditNote'),
-      by: 'dashboard',
-    });
+    r = await api('POST', '/api/issues/' + encodeURIComponent(editingIssue.id), patch);
   } catch (_) { r = { ok: false, json: null }; }
   // Another edit owns the dialog now: its fields are not this save's to mark.
   if (session !== issueEditSession) { if (r.ok) { await refreshIssues(); refresh(); } return; }

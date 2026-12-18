@@ -448,9 +448,12 @@ function readJsonFile(file) {
 function issueFlags(args) {
   const out = {};
   for (const key of ISSUE_FLAG_FIELDS) {
-    // Flags in either spelling: --found-in, --foundIn.
+    // Flags in either spelling: --found-in, --foundIn. Whichever spelling was
+    // given wins, whatever its type: testing for a string first sent a bare
+    // --cveEligible (true) to the kebab key, which was absent, and the flag
+    // was dropped (PR #70 review).
     const kebab = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-    const v = typeof args[key] === 'string' ? args[key] : args[kebab];
+    const v = args[key] !== undefined ? args[key] : args[kebab];
     if (typeof v === 'string') out[key] = v;
     // parseArgs() reads a bare flag as true. For the one yes/no field that
     // means yes; for a text field a bare flag has no value and is left out,
@@ -458,6 +461,21 @@ function issueFlags(args) {
     else if (v === true && key === 'cveEligible') out[key] = 'yes';
   }
   return out;
+}
+
+// The same three choices as the tab's CVE filter, as a filter callback, or
+// null for anything else. "hunt" is the working list: marked eligible and no
+// CVE id recorded yet. An own-key lookup: a plain `table[choice]` also found
+// Object.prototype members, so `--cve constructor` returned the whole list
+// and `--cve __proto__` made filter() throw (PR #70 review).
+const CVE_FILTERS = {
+  eligible: (i) => !!i.cveEligible,
+  hunt: (i) => !!i.cveEligible && !i.cve,
+  unmarked: (i) => !i.cveEligible,
+};
+function cveFilter(choice) {
+  return typeof choice === 'string' && Object.prototype.hasOwnProperty.call(CVE_FILTERS, choice)
+    ? CVE_FILTERS[choice] : null;
 }
 
 // Who made the change, for the item's history. A session sends its id; with no
@@ -542,12 +560,10 @@ async function issueCommand() {
     if (typeof args.bounty === 'string') {
       list = list.filter((i) => (args.bounty === 'none' ? !i.bounty : i.bounty === args.bounty));
     }
-    // The same three choices as the tab's CVE filter. "hunt" is the working
-    // list: marked eligible and no CVE id recorded yet.
     if (args.cve !== undefined) {
-      const pick = { eligible: (i) => !!i.cveEligible, hunt: (i) => !!i.cveEligible && !i.cve, unmarked: (i) => !i.cveEligible };
-      if (!pick[args.cve]) fail('--cve must be eligible, hunt or unmarked.');
-      list = list.filter(pick[args.cve]);
+      const keep = cveFilter(args.cve);
+      if (!keep) fail('--cve must be eligible, hunt or unmarked.');
+      list = list.filter(keep);
     }
     if (args.triage === true) list = list.filter((i) => !!i.triage);
     const rank = (keys, k) => { const n = keys.indexOf(k); return n < 0 ? keys.length : n; };
@@ -654,4 +670,9 @@ async function main() {
   }
 }
 
-main();
+// Run only as the command. A test can then require this file for its pure
+// helpers without starting a hook, a request or the server: the same split
+// server.js makes with createServer() and main().
+if (require.main === module) main();
+
+module.exports = { parseArgs, issueFlags, cveFilter };
