@@ -1281,8 +1281,13 @@ let archiveSeq = 0;
 function refreshArchive() {
   const seq = ++archiveSeq;
   archiveLoad = (async () => {
-    let data = null;
-    try { data = (await api('GET', '/api/archive')).json; } catch (_) { /* keep the list */ }
+    // A failed request leaves the list as it is. Drawing from no data showed
+    // "Nothing archived yet" and dropped focus until the next good load (PR
+    // #73 review, round 2); only a good answer with no cards is "nothing".
+    let r;
+    try { r = await api('GET', '/api/archive'); } catch (_) { return; }
+    if (!r || !r.ok) return;
+    const data = r.json;
     if (seq !== archiveSeq) return;
     const list = document.getElementById('archiveList');
     // A rebuild must not drop focus from a card (a "Show card" jump focuses
@@ -1943,8 +1948,16 @@ async function showLinkedCard(row) {
   setView(target);
   // setView('archive') starts the archive load; wait for that one rather than
   // start another (see refreshArchive). The board is drawn from state.
-  if (target === 'archive') await archiveLoad;
-  else render();
+  if (target === 'archive') {
+    // A background refresh can start a newer load while this one is awaited;
+    // the older load then ends without drawing (only the newest draws), and a
+    // lookup at that moment reported a card that is there as gone (PR #73
+    // review, round 2). So wait until the load that ended is the newest one.
+    let p;
+    do { p = archiveLoad; await p; } while (p !== archiveLoad);
+  } else {
+    render();
+  }
   // The user may have moved to another tab during the wait. Then there is
   // nothing to jump to, and the tab they chose is left alone.
   if (state.view !== target) return;

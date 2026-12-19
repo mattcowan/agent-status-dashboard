@@ -470,7 +470,10 @@ function issueFlags(args) {
 // review). A role the server refused never gets here: that is a 400.
 function roleLinkMissing(body, issue) {
   const role = body && typeof body.role === 'string' ? body.role.trim().toLowerCase() : '';
-  const session = body && typeof body.session === 'string' ? body.session : '';
+  // Trimmed, as cleanLink() does on the server: a --session with spaces is
+  // stored trimmed, and comparing the raw value gave a false "restart the
+  // server" after a write that worked (PR #73 review, round 2).
+  const session = body && typeof body.session === 'string' ? body.session.trim() : '';
   if (!role || !session) return false;
   const links = issue && Array.isArray(issue.sessions) ? issue.sessions : [];
   return !links.some((l) => l && l.session === session && l.role === role);

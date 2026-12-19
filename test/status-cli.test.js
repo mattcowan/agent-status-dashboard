@@ -50,6 +50,9 @@ test('a --role the server did not store is reported, a stored one is not', () =>
   assert.strictEqual(roleLinkMissing(body, { sessions: [{ session: 'sess-a', role: 'fixing' }] }), false);
   assert.strictEqual(roleLinkMissing(body, { sessions: [{ session: 'sess-a', role: 'verified' }] }), true);
   assert.strictEqual(roleLinkMissing(body, {}), true, 'an old server returns no sessions at all');
+  // The server trims the session id, so a spaced --session that worked is not
+  // reported as missing (PR #73 review, round 2).
+  assert.strictEqual(roleLinkMissing({ role: 'fixing', session: ' sess-a ' }, { sessions: [{ session: 'sess-a', role: 'fixing' }] }), false);
   // Nothing to check without a role or without a session.
   assert.strictEqual(roleLinkMissing({ session: 'sess-a' }, {}), false);
   assert.strictEqual(roleLinkMissing({ role: 'fixing' }, {}), false);
