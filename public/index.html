@@ -275,6 +275,13 @@
         <p class="projects-sub" id="issueNote" role="status" aria-live="polite"></p>
       </div>
       <p class="pe-hint issues-intro">Sessions add items with <code>status.js issue add --file item.json</code>. The links open GitHub pages for you to check and submit. The dashboard posts nothing.</p>
+      <!-- Issue #54: shown while the list holds only the items linked to one
+           card (its "Issues: N" button). Outside #issueList, so the list's
+           rebuilds never take the button away from the keyboard. -->
+      <div class="issue-session-bar hidden" id="issueSessionBar">
+        <span id="issueSessionText"></span>
+        <button type="button" class="small" id="issueSessionClear">Show all items</button>
+      </div>
       <div class="issue-list" id="issueList"></div>
     </section>
   </main>
