@@ -67,6 +67,90 @@ function issueWho(raw) {
   return who;
 }
 
+// ---------- session links (issue #54) ----------
+//
+// lib/issues.js knows which sessions touched an item (sessionLinks); only the
+// board knows what those sessions were. The join happens here, at read time,
+// so lib/issues.js never imports the board store and a stored item never
+// carries a copy of card text that would go stale.
+
+// The card fields an item's Sessions section shows, and nothing else: the
+// list route sends every item, and card bodies would make it heavy (and put
+// more session text than the tab needs on every refresh). The full text is in
+// the notes route below.
+function linkedSessions(issue) {
+  return issues.sessionLinks(issue).map((row) => {
+    const raw = store.getCardAnywhere(row.session);
+    if (!raw) return Object.assign(row, { card: null });
+    const card = store.withProjectMeta([raw])[0];
+    return Object.assign(row, {
+      card: {
+        headline: card.headline || card.autoTitle || '',
+        projectLabel: card.projectLabel || '',
+        project: card.project || '',
+        column: card.column || '',
+        archived: !store.getCard(row.session),
+        ended: !!card.sessionEndedAt,
+        lastActiveAt: card.lastActiveAt || null,
+        gitBranch: card.gitBranch || null,
+      },
+    });
+  });
+}
+
+// The text `status.js issue notes` prints and the tab's "Copy notes" copies:
+// one block per session. Built here, once, so the CLI and the page cannot
+// drift apart. Plain text: it is pasted into a new session's prompt.
+function sessionNotesText(row) {
+  const c = row.card;
+  const lines = [];
+  const roles = row.roles.join(', ');
+  if (!c) {
+    lines.push('Session ' + row.session + ' (' + roles + ') has no card on the board or in the archive.');
+    // The link's own notes are all there is for such a session, so they must
+    // not be dropped with the card fields (PR #73 review).
+    if (row.notes.length) lines.push('Link notes: ' + row.notes.join('; '));
+    return lines.join('\n');
+  }
+  lines.push((c.headline || 'Session ' + row.session) + ' (' + roles + ')');
+  lines.push('Session: ' + row.session + (c.archived ? ', archived' : '') + (c.ended ? ', ended' : ''));
+  if (c.project) lines.push('Folder: ' + c.project + (c.gitBranch ? ' (branch ' + c.gitBranch + ')' : ''));
+  if (row.notes.length) lines.push('Link notes: ' + row.notes.join('; '));
+  if (c.leftOffText) lines.push('', 'Where it left off:', c.leftOffText);
+  if (c.body) lines.push('', 'Card text:', c.body);
+  if (c.userNote) lines.push('', 'Your note:', c.userNote);
+  return lines.join('\n');
+}
+
+// The full notes for one item: the linked rows plus the card text the list
+// route leaves out.
+function sessionNotes(issue) {
+  return linkedSessions(issue).map((row) => {
+    if (row.card) {
+      const raw = store.getCardAnywhere(row.session);
+      row.card.leftOffText = raw.leftOff && typeof raw.leftOff.text === 'string' ? raw.leftOff.text : '';
+      row.card.body = typeof raw.body === 'string' ? raw.body : '';
+      row.card.userNote = typeof raw.userNote === 'string' ? raw.userNote : '';
+    }
+    row.text = sessionNotesText(row);
+    return row;
+  });
+}
+
+// session id -> [{ id, title, kind, status }] for the board's "Issues: N"
+// button. Built once per /api/board request from the items, newest change
+// first (issueStore.list() order).
+function issueLinksBySession() {
+  const map = new Map();
+  for (const i of issueStore.list()) {
+    for (const row of issues.sessionLinks(i)) {
+      if (!map.has(row.session)) map.set(row.session, []);
+      map.get(row.session).push({ id: i.id, title: i.title, kind: i.kind, status: i.status });
+    }
+  }
+  return map;
+}
+
 const PUBLIC_DIR = path.resolve(config.ROOT, 'public');
 
 // decodeURIComponent throws on malformed %-encoding; return null so callers can
@@ -216,8 +300,12 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, { ok: true, version: VERSION, pid: process.pid });
   }
   if (method === 'GET' && pathname === '/api/board') {
+    // issueLinks (issue #54) is added to the response copies only; the stored
+    // cards never carry it, so it cannot go stale on disk.
+    const links = issueLinksBySession();
     return sendJson(res, 200, {
-      cards: store.withProjectMeta(store.listCards(query.project || null)),
+      cards: store.withProjectMeta(store.listCards(query.project || null))
+        .map((c) => (links.has(c.id) ? Object.assign({}, c, { issueLinks: links.get(c.id) }) : c)),
       columns: store.listColumns(),
       // Whole-store totals for the view tabs, so the Archive and Projects tabs
       // can show a count without the board fetching either view. The Issues
@@ -261,8 +349,13 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, {
       // severityKey is computed, never stored: the tab sorts on it, and the
       // rule that reads a level out of the severity text lives in one place.
-      issues: issueStore.list().map((i) => Object.assign({}, i, { severityKey: issues.effectiveSeverity(i) })),
+      // linkedSessions (issue #54) is computed too: the sessions that touched
+      // the item, joined with their cards.
+      issues: issueStore.list().map((i) => Object.assign({}, i, {
+        severityKey: issues.effectiveSeverity(i), linkedSessions: linkedSessions(i),
+      })),
       kinds: issues.KINDS,
+      roles: issues.LINK_ROLES,
       statuses: issues.STATUSES,
       done: Array.from(issues.DONE_STATUSES),
       severities: issues.SEVERITY_LEVELS,
@@ -281,7 +374,9 @@ async function handleApi(req, res, pathname, query) {
     if (id === null) return sendJson(res, 400, { error: 'bad url encoding' });
     if (method === 'GET') {
       const issue = issueStore.get(id);
-      return issue ? sendJson(res, 200, { issue }) : sendJson(res, 404, { error: 'No item with id "' + id + '".' });
+      return issue
+        ? sendJson(res, 200, { issue: Object.assign({}, issue, { linkedSessions: linkedSessions(issue) }) })
+        : sendJson(res, 404, { error: 'No item with id "' + id + '".' });
     }
     if (method === 'POST') {
       const body = await readBody(req);
@@ -292,6 +387,25 @@ async function handleApi(req, res, pathname, query) {
     if (method === 'DELETE') {
       const ok = issueStore.remove(id);
       return sendJson(res, ok ? 200 : 404, { ok });
+    }
+  }
+  // Session links (issue #54). POST links a session; GET .../notes gives
+  // each linked session's card text for `status.js issue notes` and the tab's
+  // "Copy notes". Both under the gate at the top of handleApi, like the rest.
+  const sm = pathname.match(/^\/api\/issues\/([^/]+)\/(sessions|notes)$/);
+  if (sm) {
+    const id = safeDecode(sm[1]);
+    if (id === null) return sendJson(res, 400, { error: 'bad url encoding' });
+    if (method === 'POST' && sm[2] === 'sessions') {
+      const body = await readBody(req);
+      const r = issueStore.link(id, body, issueWho(body));
+      if (r.error) return sendJson(res, r.status || 400, { error: r.error });
+      return sendJson(res, 200, { issue: r.issue, unchanged: !!r.unchanged });
+    }
+    if (method === 'GET' && sm[2] === 'notes') {
+      const issue = issueStore.get(id);
+      if (!issue) return sendJson(res, 404, { error: 'No item with id "' + id + '".' });
+      return sendJson(res, 200, { id: issue.id, title: issue.title, sessions: sessionNotes(issue) });
     }
   }
 

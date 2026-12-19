@@ -10,7 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { IssueStore, cleanPatch, loadIssue, effectiveSeverity, STATUSES } = require('../lib/issues');
+const { IssueStore, cleanPatch, loadIssue, effectiveSeverity, sessionLinks, STATUSES, MAX_LINKS } = require('../lib/issues');
 
 function tmpFile() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issues-test-'));
@@ -411,4 +411,133 @@ test('triage is one line of at most 500 characters, and an empty value clears it
   const r = s.update(id, { triage: '' });
   assert.strictEqual(r.issue.triage, undefined);
   assert.match(r.issue.history[r.issue.history.length - 1].text, /changed triage/);
+});
+
+// ---------- session links (issue #54) ----------
+
+test('sessionLinks: the adder is "discovered", a history-only session is "updated", a stored role replaces "updated"', () => {
+  const s = freshStore();
+  const id = s.create(UPSTREAM, { session: 'sess-a' }).issue.id;
+  s.update(id, { summary: 'x' }, { session: 'sess-b' });
+  s.update(id, { summary: 'y' }, { session: 'sess-c' });
+  s.link(id, { session: 'sess-c', role: 'fixing' }, { session: 'sess-c' });
+  const rows = Object.fromEntries(sessionLinks(s.get(id)).map((r) => [r.session, r.roles]));
+  assert.deepStrictEqual(rows, { 'sess-a': ['discovered'], 'sess-b': ['updated'], 'sess-c': ['fixing'] });
+  // The order is tested with fixed times below: these writes can share a
+  // millisecond, and then the order would depend on the clock (PR #73 review).
+  // An item with no sessions anywhere has no rows.
+  assert.deepStrictEqual(sessionLinks(freshStore().create(UPSTREAM).issue), []);
+});
+
+test('link: same session, role and note twice writes once; a new note updates the entry; roles are checked', () => {
+  const s = freshStore();
+  const id = s.create(UPSTREAM).issue.id;
+  assert.ifError(s.link(id, { session: 'sess-a', role: 'verified' }).error);
+  const n = s.get(id).history.length;
+  assert.strictEqual(s.link(id, { session: 'sess-a', role: 'verified' }).unchanged, true);
+  assert.strictEqual(s.get(id).history.length, n);
+  const r = s.link(id, { session: 'sess-a', role: 'verified', note: 'second look' });
+  assert.strictEqual(r.issue.sessions.length, 1);
+  assert.strictEqual(r.issue.sessions[0].note, 'second look');
+  assert.match(r.issue.history[r.issue.history.length - 1].text, /Session link updated: verified \(second look\)/);
+  // No role means "mentioned".
+  assert.strictEqual(s.link(id, { session: 'sess-b' }).issue.sessions[1].role, 'mentioned');
+  assert.match(s.link(id, { session: 'sess-a', role: 'owner' }).error, /role must be one of/);
+  assert.match(s.link(id, { session: 'bad id!', role: 'fixing' }).error, /session must be/);
+  assert.strictEqual(s.link('nope', { session: 'sess-a' }).status, 404);
+});
+
+test('a patch cannot write the sessions list; the list keeps at most MAX_LINKS entries', () => {
+  const s = freshStore();
+  const id = s.create(UPSTREAM).issue.id;
+  s.link(id, { session: 'sess-a', role: 'fixing' });
+  s.update(id, { sessions: [{ session: 'forged', role: 'fixing', at: '2026-01-01T00:00:00Z' }], summary: 'z' });
+  assert.deepStrictEqual(s.get(id).sessions.map((l) => l.session), ['sess-a']);
+  for (let n = 0; n < MAX_LINKS + 5; n++) s.link(id, { session: 'sess-' + n, role: 'mentioned' });
+  assert.strictEqual(s.get(id).sessions.length, MAX_LINKS);
+  assert.strictEqual(s.get(id).sessions[MAX_LINKS - 1].session, 'sess-' + (MAX_LINKS + 4), 'the newest is kept');
+});
+
+test('a role on create stores the link; a role without a session refuses the add', () => {
+  const s = freshStore();
+  const r = s.create(Object.assign({ role: 'verified' }, UPSTREAM), { session: 'sess-a' });
+  assert.ifError(r.error);
+  assert.deepStrictEqual(r.issue.sessions.map((l) => [l.session, l.role]), [['sess-a', 'verified']]);
+  assert.deepStrictEqual(sessionLinks(r.issue)[0].roles, ['discovered', 'verified']);
+  const before = Object.keys(s.items).length;
+  assert.match(s.create(Object.assign({ role: 'verified', title: 'other' }, { kind: 'bug' }), { by: 'cli' }).error, /role needs a session/);
+  assert.strictEqual(Object.keys(s.items).length, before, 'nothing was added');
+});
+
+test('load keeps good session links and drops bad ones, with the rest of the item', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify({ version: 1, items: {
+    linked: Object.assign({ sessions: [
+      { session: 'sess-a', role: 'fixing', at: '2026-12-01T00:00:00Z' },
+      { session: 'sess-b', role: 'owner', at: '2026-12-01T00:00:00Z' },
+      { session: 'sess-c', role: 'verified' },
+      'not an object',
+    ] }, UPSTREAM),
+    notalist: Object.assign({ sessions: 'sess-a' }, UPSTREAM),
+  } }));
+  const errors = [];
+  const orig = console.error;
+  console.error = (m) => errors.push(m);
+  let s;
+  try { s = new IssueStore(file); } finally { console.error = orig; }
+  assert.deepStrictEqual(s.get('linked').sessions.map((l) => l.session), ['sess-a']);
+  assert.strictEqual(s.get('linked').title, UPSTREAM.title);
+  assert.strictEqual(s.get('notalist').sessions, undefined);
+  assert.ok(errors.some((m) => /linked — sessions\[1\]: role must be one of/.test(m)), errors.join('\n'));
+  assert.ok(errors.some((m) => /linked — sessions\[2\]: no valid date/.test(m)), errors.join('\n'));
+  assert.ok(errors.some((m) => /notalist — sessions: not a list/.test(m)), errors.join('\n'));
+});
+
+test('sessionLinks orders sessions newest first by instant, not by the text of the time', () => {
+  // PR #73 review: "…T10:00:00+02:00" is 08:00Z, older than "…T09:00:00Z",
+  // but sorts after it as text. Fixed times, so the order does not depend on
+  // the clock.
+  const issue = {
+    source: { session: 'sess-a' },
+    createdAt: '2026-12-01T07:00:00Z',
+    sessions: [{ session: 'sess-c', role: 'fixing', at: '2026-12-01T09:00:00Z' }],
+    history: [
+      { at: '2026-12-01T07:00:00Z', session: 'sess-a' },
+      { at: '2026-12-01T10:00:00+02:00', session: 'sess-b' },
+    ],
+  };
+  const rows = sessionLinks(issue);
+  assert.deepStrictEqual(rows.map((r) => r.session), ['sess-c', 'sess-b', 'sess-a']);
+  // The time shown is the instant, in UTC.
+  assert.strictEqual(rows[1].at, '2026-12-01T08:00:00.000Z');
+});
+
+test('a link time from the file is stored as ISO UTC', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify({ version: 1, items: {
+    linked: Object.assign({ sessions: [{ session: 'sess-a', role: 'fixing', at: '2026-12-01T10:00:00+02:00' }] }, UPSTREAM),
+  } }));
+  const s = new IssueStore(file);
+  s._scheduleSave = () => {};
+  assert.strictEqual(s.get('linked').sessions[0].at, '2026-12-01T08:00:00.000Z');
+});
+
+test('a stored role that is not text drops that link, not the store', () => {
+  // PR #73 review: String() on { toString: null } threw from loadIssue(), and
+  // the dashboard could not start.
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify({ version: 1, items: {
+    linked: Object.assign({ sessions: [
+      { session: 'sess-a', role: { toString: null }, at: '2026-12-01T00:00:00Z' },
+      { session: 'sess-b', role: 'verified', at: '2026-12-01T00:00:00Z' },
+    ] }, UPSTREAM),
+  } }));
+  const orig = console.error;
+  console.error = () => {};
+  let s;
+  try { s = new IssueStore(file); } finally { console.error = orig; }
+  assert.deepStrictEqual(s.get('linked').sessions.map((l) => l.session), ['sess-b']);
+  // And through link(): a 400-style error, not a throw.
+  assert.match(s.link('linked', { session: 'sess-c', role: { toString: null } }).error, /role must be text/);
+  assert.match(s.link('linked', { session: 'sess-c', role: 7 }).error, /role must be text/);
 });

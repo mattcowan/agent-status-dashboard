@@ -863,6 +863,39 @@ item starts with `⚑`.
 
 There is no `issue delete`. Only you can delete an item, from the tab.
 
+### Sessions on an item
+
+An item shows the sessions that worked on it. Use this to find the notes of
+the session that found a bug, before you start a fix.
+
+To link the current session to an item:
+
+```sh
+node bin/status.js issue link example-item --role fixing --note "branch fix/x"
+```
+
+The roles are `discovered`, `verified`, `fixing`, `reviewed`, `reported` and
+`mentioned`. With no `--role`, the role is `mentioned`. `issue add` and
+`issue set` also take `--role`, which links the session in the same command. A
+link needs a session: run the command inside a Claude Code session, or give
+`--session <id>`. To link the same session with the same role and note again
+changes nothing.
+
+The dashboard also counts these sessions, with no command:
+
+- The session that added the item, as **Found it**.
+- Each session that changed the item, as **Changed the item**, when it has no
+  other role.
+
+An item holds at most 50 links. When it has 50, a new link removes the oldest.
+
+To print what each linked session left on its card (headline, folder, branch,
+where it left off, card text and your note):
+
+```sh
+node bin/status.js issue notes example-item
+```
+
 ### What the tab shows
 
 Each item is one row. Select the row to open it. The row shows the kind, the
@@ -887,7 +920,23 @@ set, the row shows the CVE id. An open item shows:
   browser can ask you to allow the `vscode:` link the first time.
 - **Copy starter prompt**, **Edit** and **Delete**.
 - **Status** and **Save status**.
-- All the fields that are set, and the history.
+- All the fields that are set.
+- **Sessions**: each session that worked on the item, with its role, card
+  headline, project, branch and last activity. **Show card** opens the card on
+  the Board, or in the Archive. **Copy resume command** copies
+  `cd "<folder>" && claude --resume <session id>`. When the folder name holds
+  `"`, `$`, `%`, `!` or a backtick, a shell can run part of the name, so the
+  command leaves out the `cd` part. **Copy notes** copies the
+  same text as `issue notes`, for that session. When a filter hides the card,
+  **Show card** says so and stays on the Issues tab.
+- The history.
+
+A card on the board shows **Issues: N** when N items link to its session.
+N counts every linked item, in any status, also an item that the session
+only changed.
+Select it to see only those items on the Issues tab. A bar above the list says
+that the other filters are off. Select **Show all items** to go back to your
+filters. This view is not remembered.
 
 The copied issue and report text leaves out where the bug was found, local
 paths and local workarounds. Read the text before you paste it.
