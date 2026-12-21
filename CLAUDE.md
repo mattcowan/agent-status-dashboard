@@ -47,8 +47,10 @@ the feature works.
    `status.js end` (issue #33) is not an exception: it sets `sessionEndedAt`
    only, never the column, and only when the user has turned the `selfEnd`
    setting on. The extension api (issue #68) holds the same line on the
-   server: `api.write.moveCard()` refuses a column of kind `done`, and there
-   is no archive call, because archiving records a card as Done.
+   server: `api.write.moveCard()` refuses a column of kind `done` as the
+   target, and a card that is in one as the source (Done is the user's in
+   both directions), and there is no archive call, because archiving records
+   a card as Done.
 
    What this does and does not rule out (the user's decision of 2026-12-19,
    for the dashboard assistant, issue #76): a program may **propose** moves to
@@ -221,12 +223,16 @@ lib/extensions.js    the extension host (issue #68). An extension is a folder
                          delete is offered at all;
                        * a secret is an environment value the manifest names;
                          it goes to the extension's server code only, and
-                         log() and the stored failure reason have it removed.
+                         log() and the stored failure reason have it removed:
+                         every value that is set, whatever its length, the
+                         longest first (so a value that starts with another
+                         leaves no tail).
                      The two grants bind the extension's SERVER code only.
                      Its client.js is a same-origin page script with the
                      user's rights: it can fetch /api/issues (security items
                      included) and post any core route (a move to Done, a
-                     settings save). The page api does not filter by grant,
+                     settings save, and so its own two grants and another
+                     extension's on switch). The page api does not filter by grant,
                      on purpose: fetch() would bypass any filter, and a
                      filter there would read as a boundary that is not one.
                      Turning an extension on is the decision that covers its
@@ -241,13 +247,19 @@ lib/extensions.js    the extension host (issue #68). An extension is a folder
                      extension code against its stale snapshot.
                      Lifecycle: sync() loads what was turned on and unloads
                      what was turned off (every in-flight request's
-                     ctx.signal is aborted, then dispose(), then the folder's
-                     modules leave require.cache, so on-again runs the files
-                     as they are now). Unloading does NOT revoke the api
+                     ctx.signal is aborted and the host then ends its
+                     response itself, a 503 or the end of the stream, because
+                     a handler may never look at the signal; then dispose(),
+                     then the folder's modules leave require.cache, by the
+                     real path load() recorded, so on-again runs the files
+                     as they are now, also when the folder was deleted and
+                     put back meanwhile). A disposer that an async activate()
+                     returns after the unload is run at once, not dropped. Unloading does NOT revoke the api
                      object: code of the old instance that is still running
                      can still call it. Two things follow, and both have a
                      test: the secret names are remembered per name for the
-                     life of the host (secretNames), so a line logged after
+                     life of the host (secretNames; a load adds to the list
+                     and never replaces it), so a line logged after
                      the unload is still redacted; and a request that
                      outlived its instance and then throws is logged, and
                      does not turn off the fresh instance that replaced it. A throw at load, or a route that

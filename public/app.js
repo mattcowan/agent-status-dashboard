@@ -2062,12 +2062,33 @@ async function showLinkedCard(row) {
 //                   has none either. With a project filter on, the page holds
 //                   only that project's cards, so the card may be on the
 //                   board in another project.
+//
+// At 900px and under, an open side panel covers the page and the page behind
+// it is inert (syncSidePanels()). A "Show card" button is usually IN that
+// panel, so the jump found the card, flashed it and tried to focus it, all
+// under the panel: the answer said shown, the user saw nothing move, and
+// focus stayed where it was, because an inert element cannot take it (PR #78
+// review). So when the card was found and a panel covers it, the panel
+// closes, and the card gets its scroll and its focus again now that it can
+// have them. The panel closes only then: when the card cannot be shown, the
+// extension says why in its own panel, and that panel has to still be there.
 async function showCardForExtension(id) {
   const key = String(id);
   const from = state.view;
   const onBoard = state.cards.some((c) => c.id === key);
   const result = await jumpToCard(key, onBoard ? 'board' : 'archive');
-  if (result === 'shown') return { shown: true, where: onBoard ? 'board' : 'archive' };
+  if (result === 'shown') {
+    if (ext.openPanel && SIDE_COVERS.matches) {
+      // false: focus is not sent back to the panel's button. It goes to the
+      // card, two lines down.
+      setSidePanel('', false);
+      const panel = document.getElementById(onBoard ? 'boardView' : 'archiveList');
+      const node = Array.from(panel.querySelectorAll('.card')).find((n) => n.dataset.id === key);
+      if (node) node.scrollIntoView({ block: 'center' });
+      focusCardIn(panel, key);
+    }
+    return { shown: true, where: onBoard ? 'board' : 'archive' };
+  }
   if (result === 'left') return { shown: false, why: 'left' };
   if (state.view !== from) setView(from);
   return { shown: false, why: onBoard ? 'hidden' : 'missing', projectFilter: !!(state.project || state.projectMatch) };
@@ -4080,9 +4101,17 @@ function extensionSettingsValue() {
 // Ask each extension to save its own group. '' when all of them did, else the
 // first error as a sentence for the dialog's alert. save() answers nothing
 // (saved) or a string (why not); a throw or a rejection counts as a failure.
-async function saveExtensionSections() {
+//
+// `staysOn` is the set of extension names that are still ticked. The group of
+// an extension the user is turning off is not saved, and so cannot fail: its
+// error used to stop the whole save, which meant an extension whose save
+// always failed could not be turned off from this dialog at all, and held up
+// every other setting with it (PR #78 review). An extension that stays on is
+// still asked, and its error still stops the save, so the user sees it.
+async function saveExtensionSections(staysOn) {
   for (const s of ext.settings) {
     if (typeof s.save !== 'function') continue;
+    if (staysOn && !staysOn.has(s.name)) continue;
     try {
       const problem = await s.save();
       if (typeof problem === 'string' && problem) return s.title + ': ' + problem;
@@ -4108,14 +4137,15 @@ async function saveExtensionSections() {
     const err = document.getElementById('settingsError');
     err.textContent = '';
     frameList.removeAttribute('aria-invalid');
-    // Each running extension saves its own group first, through its own
-    // route, while it is still turned on: the POST below may turn it off.
-    const extError = settingsExtensionsRead ? await saveExtensionSections() : '';
-    if (extError) { err.textContent = extError; return; }
     // null when the list could not be read: the key is then left out of the
     // POST (JSON.stringify drops an undefined value), and the server's
     // one-level merge keeps the stored lists.
     const extensionLists = settingsExtensionsRead ? extensionSettingsValue() : null;
+    // Each extension that stays on saves its own group first, through its
+    // own route. One that is being turned off is not asked (see
+    // saveExtensionSections()).
+    const extError = extensionLists ? await saveExtensionSections(new Set(extensionLists.enabled)) : '';
+    if (extError) { err.textContent = extError; return; }
     const r = await api('POST', '/api/settings', {
       extensions: extensionLists || undefined,
       usagePoll: {
@@ -4767,7 +4797,10 @@ function addSidePanel(name, opts) {
   if (!EXT_KEY_RE.test(key)) throw new Error('addPanel(): id must be lower-case letters, digits and hyphens');
   if (ext.panels.some((p) => p.key === key)) throw new Error('addPanel(): "' + id + '" is already added');
   const title = String(o.title || ext.titles[name] || name);
-  const domId = 'sidePanel-' + name + '-' + id;
+  // "_" between the parts, which neither a name nor an id can hold. With "-"
+  // (which both can), the extension "a-b" with the id "c" and the extension
+  // "a" with the id "b-c" got the same element id (PR #78 review).
+  const domId = 'sidePanel_' + name + '_' + id;
   const heading = el('h2', { id: domId + '-title', tabindex: '-1', text: title }, []);
   const body = el('div', { class: 'side-body' }, []);
   const aside = el('aside', { id: domId, class: 'side-panel hidden', 'aria-labelledby': domId + '-title' }, [
@@ -4819,8 +4852,11 @@ function addExtensionTab(name, opts) {
   if (!EXT_KEY_RE.test(key)) throw new Error('addTab(): id must be lower-case letters, digits and hyphens');
   const view = 'ext:' + key;
   if (TABS.some((t) => t.view === view)) throw new Error('addTab(): "' + id + '" is already added');
-  const tabId = 'tabExt-' + name + '-' + id;
-  const panelId = 'viewExt-' + name + '-' + id;
+  // "_" between the parts, as for a side panel's id, and for the same reason:
+  // setView() finds the tab and its panel by these ids, and two that were
+  // equal showed the first extension's panel for both tabs.
+  const tabId = 'tabExt_' + name + '_' + id;
+  const panelId = 'viewExt_' + name + '_' + id;
   const count = el('span', { class: 'tab-count' }, []);
   const tab = el('button', {
     type: 'button', class: 'tab', role: 'tab', id: tabId, 'aria-controls': panelId, 'aria-selected': 'false', tabindex: '-1',
@@ -4877,9 +4913,8 @@ function extensionApi(name) {
     // Fetch the board again and redraw it.
     refresh() { return refresh(); },
     // Redraw from what the page already holds: after a badge's or a section's
-    // own data changed. The issue list is forced, because its signature check
-    // would otherwise see no change.
-    redraw() { render(); if (state.view === 'issues') renderIssues(true); },
+    // own data changed.
+    redraw() { redrawForExtensions(); },
     // Go to a card, on the board or in the archive, and put focus on it.
     // Resolves { shown: true, where } or { shown: false, why }; see
     // showCardForExtension().
@@ -4915,12 +4950,24 @@ window.Dashboard = {
     // The board was drawn before this script loaded. If the extension added a
     // badge or a section, draw again now, or its first badges would wait for
     // the next poll (up to 15 seconds).
-    if (ext.hooks.cardBadge.length + ext.hooks.issueSection.length !== before) {
-      render();
-      if (state.view === 'issues') renderIssues(true);
-    }
+    if (ext.hooks.cardBadge.length + ext.hooks.issueSection.length !== before) redrawForExtensions();
   },
 };
+
+// Draw the board and the Issues list again because something an extension
+// draws has changed (its hook was just added, or it called api.redraw()).
+//
+// The Issues list keeps a signature of what it drew and skips a draw that
+// would be the same, and what an extension's section shows is not part of
+// that signature. So the list is forced when it is on screen. When it is not,
+// the signature is thrown away instead: the next visit to the tab then draws
+// it. Without that, a redraw asked for from another tab changed nothing, and
+// the Issues tab came back with the sections of before (PR #78 review).
+function redrawForExtensions() {
+  render();
+  if (state.view === 'issues') renderIssues(true);
+  else issuesSig = '';
+}
 
 // Ask the server which extensions are on and add their page files. With none
 // (the normal case) this is one small request and nothing else. The name goes

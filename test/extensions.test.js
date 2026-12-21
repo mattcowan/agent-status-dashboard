@@ -35,6 +35,10 @@ const extensionsLib = require('../lib/extensions');
 const { createServer } = require('../server');
 
 const SECRET_VALUE = 'sk-test-0123456789-do-not-leak';
+// A secret of two characters, and a longer one that starts with the same two.
+const PIN_VALUE = '7x';
+const LONG_VALUE = '7x-and-a-longer-tail';
+const LATE_VALUE = 'late-secret-value-123';
 
 let app = null;
 let port = 0;
@@ -55,6 +59,7 @@ const STUB_SERVER = [
   "  api.route('POST', '/count', (ctx) => { calls++; ctx.json(200, { calls: calls }); });",
   "  api.route('GET', '/count', (ctx) => ctx.json(200, { calls: calls }));",
   "  api.route('POST', '/echo', async (ctx) => { const body = await ctx.body(); ctx.json(200, { body: body, query: ctx.query }); });",
+  "  api.route('POST', '/twice', async (ctx) => { const a = await ctx.body(); const b = await ctx.body(); ctx.json(200, { first: a.x, second: b.x }); });",
   "  api.route('GET', '/items/:id', (ctx) => ctx.json(200, { id: ctx.params.id }));",
   "  api.route('GET', '/cards', (ctx) => {",
   '    const cards = api.read.cards();',
@@ -107,6 +112,8 @@ const STUB_SERVER = [
   '',
 ].join('\n');
 
+const MOVER_SERVER = "'use strict';\nmodule.exports.activate = function (api) { api.route('GET', '/ping', (ctx) => ctx.json(200, { v: 1 })); };\n";
+
 function writeExtension(name, files) {
   const folder = path.join(extDir, name);
   fs.mkdirSync(folder, { recursive: true });
@@ -149,6 +156,58 @@ test.before(async () => {
   writeExtension('pageonly', { 'client.js': '// page only\n' });
   writeExtension('badmanifest', { 'extension.json': '{ not json', 'server.js': "'use strict';\nmodule.exports.activate = () => {};\n" });
   writeExtension('empty', { 'readme.txt': 'nothing to run' });
+  // The fixtures of the review round on PR #78, one per finding.
+  //
+  // pins: a secret of two characters, and a longer one that starts with it.
+  writeExtension('pins', {
+    'extension.json': JSON.stringify({ secrets: ['PIN_KEY', 'LONG_KEY'] }),
+    'server.js': [
+      "'use strict';",
+      'module.exports.activate = function (api) {',
+      "  api.route('GET', '/log', (ctx) => { api.log('pin ' + api.secret('PIN_KEY') + ' long ' + api.secret('LONG_KEY') + ' end'); ctx.json(200, { ok: true }); });",
+      '};',
+      '',
+    ].join('\n'),
+  });
+  // late: a request that logs its secret well after its extension was turned
+  // off, when a new instance may already be loaded.
+  writeExtension('late', {
+    'extension.json': JSON.stringify({ secrets: ['LATE_KEY'] }),
+    'server.js': [
+      "'use strict';",
+      'module.exports.activate = function (api) {',
+      "  api.route('GET', '/late', (ctx) => new Promise((resolve) => {",
+      "    const value = api.secret('LATE_KEY');",
+      "    ctx.signal.addEventListener('abort', () => setTimeout(() => { api.log('very late line with ' + value); resolve(); }, 150));",
+      '  }));',
+      '};',
+      '',
+    ].join('\n'),
+  });
+  // slowstart: activate() answers with its disposer only after a wait.
+  writeExtension('slowstart', {
+    'server.js': [
+      "'use strict';",
+      'module.exports.activate = async function (api) {',
+      '  await new Promise((resolve) => setTimeout(resolve, 120));',
+      "  return { dispose() { api.log('slowstart disposed'); } };",
+      '};',
+      '',
+    ].join('\n'),
+  });
+  // deaf: handlers that never look at ctx.signal and never finish.
+  writeExtension('deaf', {
+    'server.js': [
+      "'use strict';",
+      'module.exports.activate = function (api) {',
+      "  api.route('GET', '/json', () => new Promise(() => {}));",
+      "  api.route('GET', '/stream', (ctx) => { ctx.stream().send('first', { n: 1 }); return new Promise(() => {}); });",
+      '};',
+      '',
+    ].join('\n'),
+  });
+  // mover: its folder is deleted while it runs, and put back with new code.
+  writeExtension('mover', { 'server.js': MOVER_SERVER });
   // Names the host must not accept as an extension.
   fs.mkdirSync(path.join(extDir, 'Bad_Name'));
   fs.mkdirSync(path.join(extDir, '__proto__'));
@@ -171,7 +230,7 @@ test.before(async () => {
     extensions: {
       dir: extDir,
       dataDir: dataDir,
-      env: { STUB_KEY: SECRET_VALUE, PATH: '/somewhere' },
+      env: { STUB_KEY: SECRET_VALUE, PATH: '/somewhere', PIN_KEY: PIN_VALUE, LONG_KEY: LONG_VALUE, LATE_KEY: LATE_VALUE },
       log: (text) => logLines.push(text),
     },
   });
@@ -238,7 +297,7 @@ test('a host over no folder finds nothing, and a missing folder is not an error'
 
 test('only folders with a usable name are listed, and nothing runs until it is turned on', async () => {
   const { map } = await listed();
-  assert.deepStrictEqual(Object.keys(map).sort(), ['badmanifest', 'broken', 'empty', 'noactivate', 'pageonly', 'stub']);
+  assert.deepStrictEqual(Object.keys(map).sort(), ['badmanifest', 'broken', 'deaf', 'empty', 'late', 'mover', 'noactivate', 'pageonly', 'pins', 'slowstart', 'stub']);
   for (const e of Object.values(map)) {
     assert.strictEqual(e.enabled, false, e.name);
     assert.strictEqual(e.client, false, e.name + ' offers no page file while it is off');
@@ -399,6 +458,16 @@ test('writes are refused until the user allows them, and no grant reaches Done',
   assert.strictEqual((await request('POST', '/api/ext/stub/move', { body: { id: 'card-a', column: 'nowhere' } })).json.status, 400);
   assert.strictEqual((await request('POST', '/api/ext/stub/move', { body: { id: 'no-card', column: 'working' } })).json.status, 404);
   assert.strictEqual((await request('POST', '/api/ext/stub/move', { body: { id: '__proto__', column: 'working' } })).json.status, 404);
+
+  // Nor out of Done (PR #78 review). Done is the user's column in both
+  // directions: a card the user marked Done does not come back to Working
+  // because a program said so.
+  store.getCard('card-a').column = 'done';
+  r = (await request('POST', '/api/ext/stub/move', { body: { id: 'card-a', column: 'working' } })).json;
+  assert.strictEqual(r.status, 403);
+  assert.match(r.error, /out of Done/);
+  assert.strictEqual(store.getCard('card-a').column, 'done', 'the card stays in Done');
+  store.getCard('card-a').column = 'needs_input';
 
   r = (await request('POST', '/api/ext/stub/note', { body: { id: 'card-b', text: 'look at this' } })).json;
   assert.strictEqual(r.card.userNote, 'look at this');
@@ -564,8 +633,12 @@ test('turning an extension off stops its running requests, and what they log aft
   await setExtensions({ enabled: [] });
   await setExtensions({ enabled: ['stub'] });
   const [a, b] = await Promise.all([logging, throwing]);
-  assert.strictEqual(a.status, 500, 'the aborted handler never answered');
-  assert.strictEqual(b.status, 500);
+  // The host answers for a request it stops (PR #78 review). These were 500
+  // before, from "the handler sent no answer": the intent is the same, the
+  // request ends, and the answer now says why.
+  assert.strictEqual(a.status, 503);
+  assert.match(a.json.error, /turned off/);
+  assert.strictEqual(b.status, 503);
   const late = logLines.find((l) => l.includes('late line'));
   assert.ok(late, 'the handler saw the abort and logged');
   assert.ok(logLines.some((l) => l.includes('outlived the extension')));
@@ -576,6 +649,84 @@ test('turning an extension off stops its running requests, and what they log aft
   assert.strictEqual(map.stub.state, 'on');
   assert.ok(!text.includes(SECRET_VALUE));
   assert.strictEqual((await request('GET', '/api/ext/stub/ping')).status, 200);
+});
+
+// ---------- the review round on PR #78 ----------
+
+test('ctx.body() can be called twice: the second call gets the same body, and does not wait for ever', { timeout: 10000 }, async () => {
+  await setExtensions({ enabled: ['stub'] });
+  const r = await request('POST', '/api/ext/stub/twice', { body: { x: 'once' } });
+  assert.strictEqual(r.status, 200, r.text);
+  assert.deepStrictEqual(r.json, { first: 'once', second: 'once' });
+});
+
+test('a short secret is taken out of a log line too, and a longer one that starts with it leaves no tail', async () => {
+  await setExtensions({ enabled: ['stub', 'pins'] });
+  logLines.length = 0;
+  assert.strictEqual((await request('GET', '/api/ext/pins/log')).status, 200);
+  const line = logLines.find((l) => l.includes('[ext:pins]'));
+  assert.ok(line, 'the extension logged a line');
+  assert.strictEqual(line, '[ext:pins] pin [secret] long [secret] end');
+  await setExtensions({ enabled: ['stub'] });
+});
+
+test('a new instance whose manifest names fewer secrets does not uncover what the old instance logs', { timeout: 10000 }, async () => {
+  await setExtensions({ enabled: ['stub', 'late'] });
+  logLines.length = 0;
+  const pending = request('GET', '/api/ext/late/late');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await setExtensions({ enabled: ['stub'] });
+  // The new version of the extension no longer declares the secret.
+  fs.writeFileSync(path.join(extDir, 'late', 'extension.json'), JSON.stringify({ secrets: [] }));
+  await setExtensions({ enabled: ['stub', 'late'] });
+  await pending;
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const line = logLines.find((l) => l.includes('very late line'));
+  assert.ok(line, 'the old instance logged after the new one loaded');
+  assert.ok(!line.includes(LATE_VALUE), 'the line held the secret');
+  assert.match(line, /\[secret\]/);
+  await setExtensions({ enabled: ['stub'] });
+});
+
+test('a disposer that activate() returns after the extension was turned off is still run', { timeout: 10000 }, async () => {
+  logLines.length = 0;
+  await setExtensions({ enabled: ['stub', 'slowstart'] });
+  await setExtensions({ enabled: ['stub'] });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.ok(logLines.some((l) => l.includes('slowstart disposed')), 'the late disposer ran');
+  // And one that arrives in time is kept for the unload, and run once.
+  logLines.length = 0;
+  await setExtensions({ enabled: ['stub', 'slowstart'] });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.ok(!logLines.some((l) => l.includes('slowstart disposed')), 'not disposed while it runs');
+  await setExtensions({ enabled: ['stub'] });
+  assert.strictEqual(logLines.filter((l) => l.includes('slowstart disposed')).length, 1);
+});
+
+test('turning an extension off ends the answer of a handler that ignores ctx.signal', { timeout: 10000 }, async () => {
+  await setExtensions({ enabled: ['stub', 'deaf'] });
+  const json = request('GET', '/api/ext/deaf/json');
+  const stream = request('GET', '/api/ext/deaf/stream');
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  await setExtensions({ enabled: ['stub'] });
+  const [a, b] = await Promise.all([json, stream]);
+  assert.strictEqual(a.status, 503, 'no header was sent yet: the host answers');
+  assert.match(a.json.error, /turned off/);
+  assert.strictEqual(b.status, 200, 'the stream had started: the host ends it');
+  assert.match(b.text, /^event: first\n/);
+});
+
+test('an extension whose folder went away while it ran is loaded fresh when the folder comes back', async () => {
+  await setExtensions({ enabled: ['stub', 'mover'] });
+  assert.strictEqual((await request('GET', '/api/ext/mover/ping')).json.v, 1);
+  fs.rmSync(path.join(extDir, 'mover'), { recursive: true, force: true });
+  // The save finds no folder, drops the name, and unloads it.
+  assert.deepStrictEqual((await setExtensions({ enabled: ['stub', 'mover'] })).enabled, ['stub']);
+  assert.strictEqual((await request('GET', '/api/ext/mover/ping')).status, 404);
+  writeExtension('mover', { 'server.js': MOVER_SERVER.replace('v: 1', 'v: 2') });
+  await setExtensions({ enabled: ['stub', 'mover'] });
+  assert.strictEqual((await request('GET', '/api/ext/mover/ping')).json.v, 2, 'the new file ran, not the cached module');
+  await setExtensions({ enabled: ['stub'] });
 });
 
 test('with every extension off, no route and no page file answers', async () => {

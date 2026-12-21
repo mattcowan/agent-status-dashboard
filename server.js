@@ -208,6 +208,14 @@ function extensionCore() {
       severities: issues.SEVERITY_LEVELS,
       bounty: issues.BOUNTY_LEVELS,
     }),
+    // The whole settings object, on purpose (PR #78 review asked): every
+    // group, and the three extension lists with every extension's grants. It
+    // holds no secret (lib/settings.js stores none; an extension's key is an
+    // environment value), and an allowlist here would bound nothing, because
+    // an extension's server code is local Node code that can read
+    // data/settings.json itself. What it does do is let an extension see a
+    // setting it has to follow (the watched columns, say) without a new call
+    // for each. The README's table says "all the server settings".
     settings: () => settings.getSettings(),
     moveCard: (id, column) => store.moveCard(id, column, false),
     setCardNote: (id, text) => store.updateCard(id, { userNote: text }),
