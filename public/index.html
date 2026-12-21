@@ -166,6 +166,13 @@
     <div id="boardView" class="board" role="tabpanel" aria-labelledby="tabBoard" tabindex="0">
       <!-- columns injected by app.js -->
     </div>
+    <!-- The board's sideways scrollbar, kept at the bottom of the window
+         (syncBoardScroll() in app.js). The board's own scrollbar is at the
+         bottom of the board, which can be many screens down. Not a control of
+         its own: aria-hidden, and tabindex -1 so that a browser that makes
+         scroll boxes focusable does not add a second tab stop for a scroll the
+         board (tabindex 0, arrow keys) already offers. -->
+    <div id="boardScroll" class="board-scroll hidden" aria-hidden="true" tabindex="-1"><div></div></div>
 
     <section id="projectsSection" class="projects-view hidden" role="tabpanel" aria-labelledby="tabProjects" tabindex="0">
       <div class="projects-head">

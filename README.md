@@ -1259,6 +1259,10 @@ larger than 1 MB. The next start rotates it.
 - Loopback only (`127.0.0.1`) — not exposed to your network.
 - The board updates live via SSE (with polling as fallback); drag cards between
   columns or use the buttons.
+- When the columns do not fit in the window, the board scrolls sideways. A
+  scrollbar for the board then stays at the bottom of the window, also when
+  the bottom of the board is far down the page. An open side panel takes
+  room from the board, so the columns can stop fitting when you open one.
 - "Done" is hidden by default (toggle **Show done**); **Dump done → archive**
   moves all done cards into the Archive view for long-term keeping. It sweeps
   the **whole store** — every done card, in every project — whatever the board

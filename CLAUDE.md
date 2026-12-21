@@ -440,6 +440,21 @@ One file, no framework, no build. Conventions in force:
   only syncs it in place. A per-card control that takes focus (the note
   editor, the selection checkbox) needs its focus put back after the rebuild —
   see `focusedNoteControl()` and the `data-select-id` restore in `render()`.
+- **The board's sideways scrollbar is a second element, `#boardScroll`.**
+  `#boardView` scrolls sideways inside its own box, and that box's scrollbar
+  is at the bottom of the board, which on a real board is several screens
+  down. A side panel (issue #68) takes 420px, five columns stop fitting, and
+  the columns off to the right could then be reached only from the end of the
+  page. `#boardScroll` is a one-line scroll box after the board with
+  `position: sticky; bottom: 0`; `syncBoardScroll()` gives it the board's
+  scroll width, shows it only when the board overflows, and hides the board's
+  own scrollbar meanwhile (`.proxied`). The two positions are copied to each
+  other with a pixel of slack (`copyScrollLeft()`), which is what stops an
+  echo at fractional zoom. It is `aria-hidden` with `tabindex="-1"`: the
+  board itself is the keyboard's scroll target. Anything new that changes how
+  much of the board fits without a `render()` must call `syncBoardScroll()`
+  (`setView()` and `syncSidePanels()` do); the `ResizeObserver` is only the
+  net under that, and it runs a frame late.
 - **State lives in the `state` object at the top**, preferences persist through
   `loadPrefs()`/`savePrefs()` into one `localStorage` key. **Every persisted
   value is validated on read** against a known set, because a stale or

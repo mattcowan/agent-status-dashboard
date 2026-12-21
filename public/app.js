@@ -3404,7 +3404,65 @@ function render() {
     if (activePathMenu.anchor.isConnected) placePathMenu();
     else closePathMenu(); // the card left the board entirely
   }
+
+  // The columns were rebuilt, and their number may have changed.
+  syncBoardScroll();
 }
+
+// ----- the board's sideways scrollbar -----
+
+// #boardScroll is a one-line scroll box that sticks to the bottom of the
+// window (styles.css says why: the board's own scrollbar is at the bottom of
+// the board, which can be screens away). It holds one empty child as wide as
+// the board's content, so its scrollbar has the board's range, and the two
+// scroll positions are copied to each other.
+//
+// Both elements are outside what render() rebuilds: #boardView's children are
+// replaced, the element is not, so its scrollLeft and these listeners live
+// through every poll.
+//
+// When this runs: at the end of render() (the columns changed), and from a
+// ResizeObserver on the board, which covers everything else that changes how
+// much of the board fits: the window, a side panel that opens or closes
+// (body.side-open narrows the page), the Fill width toggle, another tab
+// (the board is hidden, its width is 0, and the bar goes with it).
+function syncBoardScroll() {
+  const board = document.getElementById('boardView');
+  const bar = document.getElementById('boardScroll');
+  if (!board || !bar) return;
+  // One pixel of slack: scrollWidth and clientWidth are rounded separately,
+  // and a board that fits exactly must not grow a scrollbar that scrolls
+  // nothing. Under 720px the columns stack and nothing overflows sideways.
+  const need = board.scrollWidth > board.clientWidth + 1;
+  bar.classList.toggle('hidden', !need);
+  // The board's own scrollbar goes while this one stands in for it.
+  board.classList.toggle('proxied', need);
+  if (!need) return;
+  const width = board.scrollWidth + 'px';
+  const spacer = bar.firstElementChild;
+  if (spacer.style.width !== width) spacer.style.width = width;
+  copyScrollLeft(board, bar);
+}
+
+// Copy one box's sideways position to the other, unless they already agree
+// to within a pixel. The slack is what stops an echo: at a zoom that is not a
+// whole number the browser rounds a written scrollLeft, the two boxes can
+// round differently, and "write when not equal" would then have each one
+// correct the other for ever.
+function copyScrollLeft(from, to) {
+  if (Math.abs(to.scrollLeft - from.scrollLeft) > 1) to.scrollLeft = from.scrollLeft;
+}
+
+(function wireBoardScroll() {
+  const board = document.getElementById('boardView');
+  const bar = document.getElementById('boardScroll');
+  if (!board || !bar) return;
+  board.addEventListener('scroll', () => copyScrollLeft(board, bar), { passive: true });
+  bar.addEventListener('scroll', () => copyScrollLeft(bar, board), { passive: true });
+  // Without ResizeObserver the bar still follows every render(), which runs
+  // on each poll: a resize is then picked up a few seconds late, not never.
+  if (typeof ResizeObserver === 'function') new ResizeObserver(syncBoardScroll).observe(board);
+}());
 
 // ---------- card actions ----------
 
@@ -4393,6 +4451,9 @@ function setView(which) {
   // The folder menu hangs off document.body, so switching view would otherwise
   // leave it floating over a panel its anchor no longer belongs to.
   closePathMenu();
+  // The board's scrollbar goes and comes with the board, now and not at the
+  // browser's next frame (when the ResizeObserver would say so).
+  syncBoardScroll();
   savePrefs();
 
   if (next === 'projects') refreshProjectRows();
@@ -4659,6 +4720,10 @@ function syncSidePanels() {
     const node = document.querySelector(sel);
     if (node) node.toggleAttribute('inert', covered);
   });
+  // A panel beside the page takes 420px from the board. Columns that fitted
+  // may not fit now, and the scrollbar that reaches them has to be there at
+  // once: this is the case it was made for.
+  syncBoardScroll();
 }
 // A window that is resized across the width (or zoomed) changes which case
 // applies while the panel is open.

@@ -379,6 +379,38 @@ button.is-off:hover { border-color: var(--border); }
   align-items: stretch;
   overflow-x: auto;
 }
+/* The board's sideways scrollbar, at the bottom of the window.
+
+   The board scrolls sideways inside its own box, and a box's scrollbar is at
+   the bottom of the box. A board with many cards is several screens tall, so
+   that scrollbar was several screens down: with a mouse there was no way to
+   reach the columns off to the right short of scrolling to the end of the
+   page first. A wide window hid this, because five columns fit. A side panel
+   (issue #68) takes 420px, the columns stop fitting, and the user who opened
+   the assistant found the rest of the board out of reach.
+
+   So a second scroll box, one line tall, sits after the board and sticks to
+   the bottom of the window while the board runs past it; at the end of the
+   page it rests under the board, where the board's own scrollbar was.
+   syncBoardScroll() in app.js keeps its width and position in step with the
+   board, and shows it only when the board overflows. While it shows, the
+   board's own scrollbar is hidden (.proxied), so there is one scrollbar and
+   not two at the end of the page. The board still scrolls by every other
+   means: a trackpad, Shift+wheel, the arrow keys with the board focused, a
+   card dragged to the edge.
+
+   The background stops cards showing through under the scrollbar. */
+.board-scroll {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+.board-scroll > div { height: 1px; }
+.board.proxied { scrollbar-width: none; }
 
 .column {
   background: var(--panel);
