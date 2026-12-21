@@ -466,6 +466,7 @@ async function api(method, path, body) {
 async function refresh() {
   const q = state.project ? '?project=' + encodeURIComponent(state.project) : '';
   const data = (await api('GET', '/api/board' + q)).json;
+  if (data && extensionWentAway(data.extensions)) { location.reload(); return; }
   state.cards = (data && data.cards) || [];
   state.columns = (data && data.columns) || [];
   state.keepAwake = (data && Array.isArray(data.keepAwake)) ? data.keepAwake : [];
@@ -4021,6 +4022,14 @@ let settingsExtensionsOn = '';
 // alone: three empty lists read from an empty dialog would turn every
 // extension off and clear what the user allowed each one.
 let settingsExtensionsRead = false;
+// The three lists as the dialog drew them when it opened, as one string (see
+// extensionListsKey()). A Save sends the lists only when the user changed a
+// box, so only when they differ from this. The lists say which code may run
+// and what it may read and change; a dialog that was opened before another
+// tab turned an extension off used to send its old lists back with ANY save,
+// a changed poll interval included, and turn the extension on again with
+// nobody having chosen that (PR #78 review, round 2).
+let settingsExtensionsAsOpened = '';
 
 // One row per folder the server found: a box to turn it on, what it says it
 // is, what it reads from the server's environment, why it stopped (if it
@@ -4032,6 +4041,7 @@ function renderExtensionSettings(data) {
   settingsExtensionsRead = !!data;
   if (!data) {
     settingsExtensionsOn = '';
+    settingsExtensionsAsOpened = '';
     document.getElementById('settingExtensionList').replaceChildren();
     document.getElementById('settingExtensionSections').replaceChildren();
     document.getElementById('settingExtensionsHint').textContent = 'The list of extensions could not be read. Save changes the other settings and leaves the extensions as they are.';
@@ -4090,12 +4100,20 @@ function renderExtensionSettings(data) {
     }
     return el('fieldset', { class: 'st-group st-ext-section' }, [el('legend', { text: s.title }), box]);
   }));
+  // Read back from the boxes just drawn, with the function Save uses, so the
+  // two can only differ by what the user changed.
+  settingsExtensionsAsOpened = extensionListsKey(extensionSettingsValue());
 }
 
 function extensionSettingsValue() {
   const ticked = (name) => Array.from(document.querySelectorAll('#settingExtensionList input[name="' + name + '"]'))
     .filter((i) => i.checked).map((i) => i.value);
   return { enabled: ticked('extensionOn'), readSecurity: ticked('extensionSecurity'), write: ticked('extensionWrite') };
+}
+
+// The three lists as one string, whatever order the rows are in.
+function extensionListsKey(lists) {
+  return ['enabled', 'readSecurity', 'write'].map((key) => lists[key].slice().sort().join(',')).join('|');
 }
 
 // Ask each extension to save its own group. '' when all of them did, else the
@@ -4146,8 +4164,12 @@ async function saveExtensionSections(staysOn) {
     // saveExtensionSections()).
     const extError = extensionLists ? await saveExtensionSections(new Set(extensionLists.enabled)) : '';
     if (extError) { err.textContent = extError; return; }
+    // Sent only when the user changed a box of the list in this dialog (see
+    // settingsExtensionsAsOpened). Left out, the server keeps what it has,
+    // which can be newer than what this dialog shows.
+    const extensionsChanged = !!extensionLists && extensionListsKey(extensionLists) !== settingsExtensionsAsOpened;
     const r = await api('POST', '/api/settings', {
-      extensions: extensionLists || undefined,
+      extensions: extensionsChanged ? extensionLists : undefined,
       usagePoll: {
         enabled: document.getElementById('settingUsagePoll').checked,
         intervalMs: parseInt(document.getElementById('settingUsageInterval').value, 10),
@@ -4974,6 +4996,48 @@ function redrawForExtensions() {
 // into a URL, so it is checked against the same shape the server holds folder
 // names to, and the script is a same-origin file: script-src 'self' allows
 // it, and nothing here is ever inline.
+// Has an extension whose script this page runs been turned off since? `on` is
+// the list in the board answer: the names whose page files the server serves
+// now. True means: reload, which is the only way to take a script that has
+// run back out of a page.
+//
+// The tab that saved the change reloads itself (the Settings submit handler).
+// This is for every OTHER tab, and for the same page open in another browser
+// or in an editor's preview: each kept the extension's script, with all the
+// rights of this page, until someone thought to reload it, so "off" was only
+// true of one tab (PR #78 review, round 2). The board is polled by every tab,
+// so every tab finds out here within one poll.
+//
+// Three things it is careful about:
+//
+//   * A server that does not send the list (an older one, still running
+//     while this file was updated under it) says nothing, and nothing
+//     happens. Only a list is an answer.
+//   * Only a name going AWAY reloads. One that was turned on elsewhere does
+//     not: this page runs none of its code, there is nothing to drop, and
+//     the user's next reload picks it up.
+//   * At most one reload a minute, kept in sessionStorage (per tab, and it
+//     survives the reload). After a reload the page loads only what the
+//     server offers, so a second reload should never be due; if a fault ever
+//     made the two answers disagree, the board would otherwise reload on
+//     every poll and be unusable. The stored time is checked on read like
+//     every other stored value here.
+const EXT_RELOAD_KEY = 'claude-board-ext-reload';
+const EXT_RELOAD_GAP_MS = 60000;
+function extensionWentAway(on) {
+  if (!Array.isArray(on) || !ext.allowed.size) return false;
+  const serving = new Set(on.filter((name) => typeof name === 'string'));
+  let gone = false;
+  ext.allowed.forEach((name) => { if (!serving.has(name)) gone = true; });
+  if (!gone) return false;
+  let last = 0;
+  try { last = Number(sessionStorage.getItem(EXT_RELOAD_KEY)) || 0; } catch (_) { /* no storage: reload */ }
+  const now = Date.now();
+  if (last > 0 && last <= now && now - last < EXT_RELOAD_GAP_MS) return false;
+  try { sessionStorage.setItem(EXT_RELOAD_KEY, String(now)); } catch (_) { /* ignore */ }
+  return true;
+}
+
 async function loadExtensions() {
   const r = await api('GET', '/api/extensions');
   const rows = r.ok && r.json && Array.isArray(r.json.extensions) ? r.json.extensions : [];

@@ -390,8 +390,18 @@ async function handleApi(req, res, pathname, query) {
   // extension route is behind the same gate as every core route the day the
   // extension adds it, and an extension has no way to register one outside
   // it. The host answers 404 for a name that is not a running extension.
+  //
+  // One more check for these routes, and only these: the browser must not
+  // mark the request as coming from another site (origin.allowsFetchSite()).
+  // The gate above lets a GET through on its Host alone, which is right for
+  // the core's GET routes because they only read. What an extension's GET
+  // handler does is the extension's business, so a page on another site must
+  // not be able to start one. Asked here, once, for every method, for the
+  // same reason the gate is asked once: no extension route can be added that
+  // it does not cover.
   const em = pathname.match(/^\/api\/ext\/([^/]+)(\/.*)?$/);
   if (em) {
+    if (!origin.allowsFetchSite(req)) return sendJson(res, 403, { error: 'forbidden' });
     return extensions.handle(req, res, em[1], em[2] || '/', query, { sendJson: sendJson });
   }
   // What the page and ⚙ Settings need to know: each folder found, whether it
@@ -422,6 +432,13 @@ async function handleApi(req, res, pathname, query) {
       // never claims an effect that is not there. Filtered against the board,
       // like the lease itself (keepAwakeColumns()).
       keepAwake: keepAwakeColumns(),
+      // The extensions whose page files are served now (issue #68). Every
+      // open tab polls this route, so every tab learns here that an
+      // extension it loaded has been turned off, in another tab or another
+      // browser, and reloads to drop that code (public/app.js, refresh()).
+      // Read from the host's memory, with no look at the disk: this answer
+      // goes out every few seconds to every tab.
+      extensions: extensions.clientNames(),
     });
   }
   if (method === 'GET' && pathname === '/api/columns') {

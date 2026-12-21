@@ -208,3 +208,28 @@ test('the gate does not read the configured port', () => {
     if (saved === undefined) delete process.env.PORT; else process.env.PORT = saved;
   }
 });
+
+// ---------- extension routes: where the browser says the request is from ----------
+
+// A GET passes the gate on its Host alone, which is right for the core
+// routes: every core GET only reads, and without CORS headers another origin
+// cannot read the answer. An extension writes its own GET handlers, and one
+// that changes something, or calls a paid service, could be started by any
+// page the user has open (an <img> is enough). The server asks this of every
+// request to /api/ext/ (PR #78 review, round 2).
+test('an extension route refuses a request the browser marks as from another site', () => {
+  const from = (site) => req(site === undefined ? { host: HOST } : { host: HOST, 'sec-fetch-site': site });
+  assert.equal(origin.allowsFetchSite(from('cross-site')), false, 'a page on another site');
+  assert.equal(origin.allowsFetchSite(from('same-site')), false, 'another port of this host is another origin');
+  assert.equal(origin.allowsFetchSite(from('same-origin')), true, 'the dashboard page');
+  assert.equal(origin.allowsFetchSite(from('none')), true, 'the address bar, a bookmark');
+  assert.equal(origin.allowsFetchSite(from(undefined)), true, 'the CLI and the hooks send no such header');
+});
+
+test('a Sec-Fetch-Site value that is not one of the four is refused', () => {
+  for (const odd of ['', 'SAME-ORIGIN', 'same-origin, none', 'null', ' none']) {
+    assert.equal(origin.allowsFetchSite(req({ host: HOST, 'sec-fetch-site': odd })), false, JSON.stringify(odd));
+  }
+  assert.equal(origin.allowsFetchSite({}), true, 'no headers at all is no header');
+  assert.equal(origin.allowsFetchSite(null), true);
+});

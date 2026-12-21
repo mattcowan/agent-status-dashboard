@@ -269,6 +269,10 @@ lib/extensions.js    the extension host (issue #68). An extension is a folder
                      failure of the extension. A floating promise an
                      extension does not await is NOT caught: it reaches the
                      process's uncaughtException handler like any other.
+                     The promise a disposer returns is not such a promise:
+                     the host calls dispose() itself, in runDisposer(), so
+                     it handles a throw and a rejection there, logs either,
+                     and changes nothing else (the extension was going away).
                      Page files: only client.js and client.css are ever
                      served (clientFile()), and only for a running extension.
                      Data: data/ext-<name>.json and data/ext-<name>.<key>.json
@@ -509,7 +513,21 @@ One file, no framework, no build. Conventions in force:
   `showLinkedCard()`: the latter falls back to the Issues tab, which is wrong
   for a caller that is not on it.
   Turning an extension on or off reloads the page (`location.reload()` after
-  the settings save): a script that has run cannot be taken back out.
+  the settings save): a script that has run cannot be taken back out. That
+  covers the tab that saved. Every OTHER tab finds out from the board poll:
+  `GET /api/board` carries `extensions`, the names whose page files are
+  served now (`extensions.clientNames()`, from memory, no disk read), and
+  `extensionWentAway()` reloads a tab that runs one that is no longer in the
+  list. Only a name going away reloads; a list the server does not send (an
+  older server under a newer page) is not an answer; and a tab reloads for
+  this at most once a minute (`sessionStorage`), so a fault can never turn
+  the board into a reload loop. The user chose the reload over a notice
+  (2026-12-21): "off" has to be true of every tab, and the cost is a
+  half-typed note in a tab the user is not looking at.
+  The Settings dialog sends `extensions` only when the user changed one of
+  its boxes (`settingsExtensionsAsOpened`): the lists decide which code runs,
+  and a dialog opened before another tab revoked something must not send its
+  old lists back with an unrelated save.
 - **Accessibility is a maintained property here, not an afterthought.** The
   view switcher is a real `role="tablist"` with roving `tabindex` and
   activation-follows-focus; the filter note is a `role="status"` live region
@@ -543,6 +561,19 @@ extensions a way to see `req`/`res`, to add a listener to the server, or to
 register a path outside `/api/ext/<name>/`: each would be a way round it.
 Their page files (`/ext/<name>/client.js`, `client.css`) are static files,
 served like `public/`, with the same security headers.
+
+Extension routes pass one more check, at that same dispatch point:
+`origin.allowsFetchSite()` refuses a request whose `Sec-Fetch-Site` header is
+present and is not `same-origin` or `none`. The gate lets a GET through on its
+`Host` alone, and that is sound for the core because every core GET only
+reads; it says nothing about what an extension's GET handler does, and a page
+on another site can start a GET with an `<img>` (no `Origin` header to
+refuse). The user chose to enforce this for extension routes only, and to
+leave the core gate as it is (2026-12-21). It is not per-route gating: it is
+asked once, for every extension route and every method, at the one place
+those routes are dispatched. A request with no such header passes (the CLI,
+the hooks, the route tests), so do not write a test or a doc that says "an
+extension route cannot be reached from another origin" without that caveat.
 
 `open-folder` keeps an extra restriction on top: the path comes only from a
 stored card record, never from the request body.

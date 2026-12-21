@@ -1011,6 +1011,8 @@ To change the windows, send `"freshMinutes":{"merging":60}` in the same `hibearn
 
 `GET /api/board` also returns `keepAwake`: the watched columns, each with its window in minutes. The list is empty when the server cannot write the busy report.
 
+`GET /api/board` also returns `extensions`: the names of the extensions whose page files the server gives to the page at that moment. See [Extensions](#extensions).
+
 ## Extensions
 
 An extension adds a feature that not every user wants. It is a folder in `extensions/`, next to `server.js`. The dashboard does not load the code of an extension until you turn the extension on. With no `extensions/` folder, the dashboard works as before.
@@ -1037,6 +1039,10 @@ The settings of the extensions are settings too. The `client.js` of an extension
 5. Click **Save**. The page loads again.
 
 The two **Let …** boxes show only for an extension that has a `server.js`. All ticks are off for a new extension. When you turn an extension off, the server stops its routes and the requests that it handles at that moment. A request with no answer yet gets status 503, and a stream ends. The page no longer loads its files.
+
+Each other open tab of the dashboard that runs the extension also loads again, at its next update of the board. This removes the page code of the extension from that tab. Text that you typed in that tab and did not save is lost. A tab does not load again when you turn an extension on in a different tab: load that tab again to get the extension.
+
+A settings dialog sends the extension settings only when you changed one of them in that dialog. So a dialog that was open before a change in a different tab does not undo that change when you save a different setting.
 
 If an extension causes an error when it starts, or in one of its routes, the server turns it off. The board continues to work. **⚙ Settings** shows the reason. To try again, turn the extension off, save, and turn it on.
 
@@ -1078,7 +1084,7 @@ A folder must have `server.js`, `client.js`, or both. The page can load only `cl
 
 ### The server API
 
-`server.js` exports `activate(api)`. The server calls it one time when the extension starts. `activate` can return an object with a `dispose()` function. The server calls `dispose()` when the extension stops.
+`server.js` exports `activate(api)`. The server calls it one time when the extension starts. `activate` can return an object with a `dispose()` function. The server calls `dispose()` when the extension stops. `dispose()` can be async. If it throws or its promise rejects, the server writes the error to its log, and the extension stays off.
 
 ```js
 module.exports.activate = function (api) {
@@ -1114,7 +1120,7 @@ module.exports.activate = function (api) {
 
 These rules apply:
 
-- **Routes.** Each route is behind the same checks as the routes of the dashboard. A request from a different origin gets status 403. The handler never gets the request or the response objects.
+- **Routes.** Each route is behind the same checks as the routes of the dashboard, and one more. A request that changes data (`POST`, `DELETE`) from a different origin gets status 403, as for the routes of the dashboard. A `GET` route of the dashboard answers a request from a different origin, because it only reads and the browser does not let the other origin read the answer. A route of an extension does not: if the browser marks a request as from a different site (the `Sec-Fetch-Site` header), the server answers 403 for each method. A request with no such header gets through. A program that is not a browser sends none, and a very old browser sends none. So write a `GET` handler that only reads. The handler never gets the request or the response objects.
 - **Reads.** Each read returns a copy. A change to the copy does not change the board. Without the permission to read security items, the reads leave out the security items. They also leave out the card of each session that is linked to a security item, because that card can hold the details.
 - **Writes.** Without the permission to change cards and items, each write returns `{ error, status }` with status 403. Each write uses the same checks as the route of the dashboard that makes the same change. The history of an item shows `ext:<name>`. The API has no call that archives a card, ends a session, or deletes something.
 - **Secrets.** The value goes only to the server code of the extension. The page gets the name and whether the value is set. `api.log` removes each value from the line, also a short one.

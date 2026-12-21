@@ -195,6 +195,27 @@ test.before(async () => {
       '',
     ].join('\n'),
   });
+  // sourclose and sourlate: a disposer that is async and fails. sourclose
+  // has it at once; sourlate hands it over only after a wait, like slowstart.
+  writeExtension('sourclose', {
+    'server.js': [
+      "'use strict';",
+      'module.exports.activate = function () {',
+      "  return { async dispose() { throw new Error('sourclose could not close'); } };",
+      '};',
+      '',
+    ].join('\n'),
+  });
+  writeExtension('sourlate', {
+    'server.js': [
+      "'use strict';",
+      'module.exports.activate = async function () {',
+      '  await new Promise((resolve) => setTimeout(resolve, 120));',
+      "  return { dispose() { return Promise.reject(new Error('sourlate could not close')); } };",
+      '};',
+      '',
+    ].join('\n'),
+  });
   // deaf: handlers that never look at ctx.signal and never finish.
   writeExtension('deaf', {
     'server.js': [
@@ -297,7 +318,7 @@ test('a host over no folder finds nothing, and a missing folder is not an error'
 
 test('only folders with a usable name are listed, and nothing runs until it is turned on', async () => {
   const { map } = await listed();
-  assert.deepStrictEqual(Object.keys(map).sort(), ['badmanifest', 'broken', 'deaf', 'empty', 'late', 'mover', 'noactivate', 'pageonly', 'pins', 'slowstart', 'stub']);
+  assert.deepStrictEqual(Object.keys(map).sort(), ['badmanifest', 'broken', 'deaf', 'empty', 'late', 'mover', 'noactivate', 'pageonly', 'pins', 'slowstart', 'sourclose', 'sourlate', 'stub']);
   for (const e of Object.values(map)) {
     assert.strictEqual(e.enabled, false, e.name);
     assert.strictEqual(e.client, false, e.name + ' offers no page file while it is off');
@@ -703,6 +724,38 @@ test('a disposer that activate() returns after the extension was turned off is s
   assert.strictEqual(logLines.filter((l) => l.includes('slowstart disposed')).length, 1);
 });
 
+// PR #78 review, round 2. The host calls dispose() itself, so the promise an
+// async disposer returns is the host's to look after. It was dropped, and a
+// rejection then had no handler: Node raises that as an uncaught exception,
+// and the server's handler for those exits the process.
+test('a disposer that fails asynchronously is logged and does not reach the process', { timeout: 10000 }, async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    logLines.length = 0;
+    // The disposer the host holds at unload.
+    await setExtensions({ enabled: ['stub', 'sourclose'] });
+    await setExtensions({ enabled: ['stub'] });
+    // The disposer that arrives after the unload.
+    await setExtensions({ enabled: ['stub', 'sourlate'] });
+    await setExtensions({ enabled: ['stub'] });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.deepStrictEqual(unhandled.map((e) => (e && e.message) || String(e)), [], 'no rejection was left without a handler');
+    assert.ok(logLines.some((l) => /\[ext:sourclose\].*sourclose could not close/.test(l)), 'the failure is in the log');
+    assert.ok(logLines.some((l) => /\[ext:sourlate\].*sourlate could not close/.test(l)), 'and so is the late one');
+    // A failed clean-up does not bring the extension back, and does not mark
+    // it as failed: it was turned off, and it can be turned on again.
+    const { map } = await listed();
+    assert.strictEqual(map.sourclose.state, 'off');
+    assert.strictEqual(map.sourlate.state, 'off');
+    assert.ok(!map.sourclose.error);
+    assert.ok(!map.sourlate.error);
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
+});
+
 test('turning an extension off ends the answer of a handler that ignores ctx.signal', { timeout: 10000 }, async () => {
   await setExtensions({ enabled: ['stub', 'deaf'] });
   const json = request('GET', '/api/ext/deaf/json');
@@ -727,6 +780,38 @@ test('an extension whose folder went away while it ran is loaded fresh when the 
   await setExtensions({ enabled: ['stub', 'mover'] });
   assert.strictEqual((await request('GET', '/api/ext/mover/ping')).json.v, 2, 'the new file ran, not the cached module');
   await setExtensions({ enabled: ['stub'] });
+});
+
+// PR #78 review, round 2. A GET passes the write gate on its Host alone, so a
+// page on another site could start an extension's GET handler (it could not
+// read the answer). The browser says where a request comes from in
+// Sec-Fetch-Site, and every extension route now asks.
+test('an extension route answers 403 to a request the browser marks as from another site', async () => {
+  await setExtensions({ enabled: ['stub'] });
+  const ping = (site) => request('GET', '/api/ext/stub/ping', site === undefined ? {} : { headers: { 'sec-fetch-site': site } });
+  assert.strictEqual((await ping('cross-site')).status, 403);
+  assert.strictEqual((await ping('same-site')).status, 403);
+  assert.strictEqual((await ping('same-origin')).status, 200, 'the dashboard page');
+  assert.strictEqual((await ping('none')).status, 200, 'the address bar');
+  assert.strictEqual((await ping(undefined)).status, 200, 'a caller that is not a browser');
+  // The core routes are as they were: a read from another site is answered
+  // (and the browser keeps the answer from that site).
+  assert.strictEqual((await request('GET', '/api/board', { headers: { 'sec-fetch-site': 'cross-site' } })).status, 200);
+});
+
+// PR #78 review, round 2. Turning an extension off reloads the tab that
+// saved. Every other open tab kept the extension's page script, with the
+// user's rights, until someone reloaded it. The board answer now names the
+// extensions whose page files are served, so each tab can see at its next
+// poll that one it runs is gone (public/app.js reloads then).
+test('the board answer names the extensions whose page files are served now', async () => {
+  await setExtensions({ enabled: ['stub', 'pageonly', 'broken', 'deaf'] });
+  const on = (await request('GET', '/api/board')).json.extensions;
+  assert.deepStrictEqual(on.slice().sort(), ['pageonly', 'stub'], 'deaf has no page file, and broken did not start');
+  await setExtensions({ enabled: ['pageonly'] });
+  assert.deepStrictEqual((await request('GET', '/api/board')).json.extensions, ['pageonly']);
+  await setExtensions({ enabled: [] });
+  assert.deepStrictEqual((await request('GET', '/api/board')).json.extensions, []);
 });
 
 test('with every extension off, no route and no page file answers', async () => {
