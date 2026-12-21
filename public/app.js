@@ -83,6 +83,53 @@ let sseHealthy = false;
 // render() can reach it before its `let` has run.
 let shownCardIds = [];
 
+// Extensions (issue #68): what the page files of the turned-on extensions
+// have registered. Declared up here because cardNode(), issueNode(), refresh()
+// and setView() all read it, and the first render() runs long before any
+// extension script has loaded. The code that fills it, and the api an
+// extension gets, are in the "extensions" section near the end of this file.
+const ext = {
+  allowed: new Set(),   // names GET /api/extensions said are on, with page files
+  started: new Set(),   // names whose Dashboard.extend() ran, so it runs once
+  titles: {},           // name -> the title its extension.json gives
+  // Each hook is { name, fn }. cardBadge and issueSection return a DOM node
+  // (or nothing) and run INSIDE the core's render, which is the only way a
+  // node an extension adds can survive it: render() rebuilds the board on
+  // every poll, and a node added from outside would be gone at the next one.
+  hooks: { cardBadge: [], issueSection: [], refresh: [] },
+  settings: [],         // { name, title, render(box), save() } sections for ⚙ Settings
+  panels: [],           // side panels: { key, button, aside, onOpen, onClose }
+  openPanel: '',        // key of the panel that is open, '' for none (persisted)
+  wantedPanel: '',      // a persisted key waiting for its extension to register
+  wantedView: '',       // the same for a persisted extension tab
+};
+
+// Run every hook of one kind and collect the nodes. A hook that throws is
+// removed and logged to the console, and the render carries on: one bad
+// extension must not leave the board half drawn, and since render() runs on
+// every poll it would otherwise fail again every few seconds.
+function extNodes(kind, arg) {
+  const list = ext.hooks[kind];
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const hook = list[i];
+    try {
+      const node = hook.fn(arg);
+      if (node instanceof Node) out.push(node);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[extension ' + hook.name + '] its ' + kind + ' hook failed and was removed.', err);
+      list.splice(i, 1);
+      i -= 1;
+    }
+  }
+  return out;
+}
+
+// What an extension tab or panel is called in the prefs: "name:id", both
+// halves an extension-name shape. Checked on read like every other pref.
+const EXT_KEY_RE = /^[a-z][a-z0-9-]{0,39}:[a-z][a-z0-9-]{0,39}$/;
+
 // ---------- preferences (localStorage) ----------
 
 const PREFS_KEY = 'claude-dashboard-prefs';
@@ -114,6 +161,13 @@ function loadPrefs() {
     // Same guard as the filters: an unknown stored value must not leave the
     // page with no panel showing and no obvious way back.
     state.view = ['board', 'projects', 'archive', 'issues'].includes(p.view) ? p.view : 'board';
+    // An extension's tab ("ext:name:id") cannot be shown yet: its script has
+    // not loaded, and may never (the extension was turned off since). The
+    // page opens on the board, and addTab() switches to the tab when, and
+    // only when, an extension registers exactly this one.
+    if (typeof p.view === 'string' && p.view.slice(0, 4) === 'ext:' && EXT_KEY_RE.test(p.view.slice(4))) ext.wantedView = p.view;
+    // The same for the side panel that was open.
+    if (typeof p.sidePanel === 'string' && EXT_KEY_RE.test(p.sidePanel)) ext.wantedPanel = p.sidePanel;
     state.issueKind = ['bug', 'upstream', 'security'].includes(p.issueKind) ? p.issueKind : '';
     state.issueBounty = ['eligible', 'maybe', 'ineligible', 'none'].includes(p.issueBounty) ? p.issueBounty : '';
     state.issueCve = ['eligible', 'hunt', 'unmarked'].includes(p.issueCve) ? p.issueCve : '';
@@ -139,7 +193,12 @@ function savePrefs() {
     const expanded = state.cards.length
       ? Array.from(state.expanded).filter((id) => onBoard.has(id))
       : Array.from(state.expanded);
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ fillWidth: state.fillWidth, showDone: state.showDone, notify: state.notify, life: state.life, cmd: state.cmd, boardSort: state.boardSort, boardSortDir: state.boardSortDir, projectSort: state.projectSort, projectSortDir: state.projectSortDir, view: state.view, issueKind: state.issueKind, issueStatus: state.issueStatus, issueProject: state.issueProject, issueBounty: state.issueBounty, issueCve: state.issueCve, issueSort: state.issueSort, expanded }));
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ fillWidth: state.fillWidth, showDone: state.showDone, notify: state.notify, life: state.life, cmd: state.cmd, boardSort: state.boardSort, boardSortDir: state.boardSortDir, projectSort: state.projectSort, projectSortDir: state.projectSortDir, view: ext.wantedView || state.view, issueKind: state.issueKind, issueStatus: state.issueStatus, issueProject: state.issueProject, issueBounty: state.issueBounty, issueCve: state.issueCve, issueSort: state.issueSort, expanded,
+      // The open side panel (issue #68). While a remembered panel is still
+      // waiting for its extension to load, keep remembering it: setView()
+      // saves at boot, before any extension script has run.
+      sidePanel: ext.openPanel || ext.wantedPanel,
+    }));
   } catch (_) { /* best effort */ }
 }
 
@@ -415,6 +474,9 @@ async function refresh() {
   if (data && data.counts) state.counts = data.counts;
   notifyColumnChanges();
   render();
+  // Tell the extensions the board data is new (issue #68), after the render
+  // so a hook that looks at the page sees the cards it is about.
+  extNodes('refresh', null);
   refreshUsage(); // fire-and-forget; strip renders when it lands
   await refreshProjects();
   document.getElementById('refreshNote').textContent = 'updated ' + new Date().toLocaleTimeString();
@@ -1942,9 +2004,13 @@ async function copySessionNotes(i, row) {
 // show (a filter hides it, or the project filter left it out) is reported,
 // not searched for: changing the user's filters behind their back would be
 // worse than saying so.
-async function showLinkedCard(row) {
-  const id = row.session;
-  const target = row.card.archived ? 'archive' : 'board';
+// Go to the Board or the Archive and put focus on one card. Answers 'shown',
+// 'gone' (the list was drawn and the card is not in it: archived or deleted
+// since, or hidden by a filter or by Show done), or 'left' (the user moved to
+// another tab during the wait, and that tab is left alone). The caller says
+// what 'gone' means to its own user: the Issues tab and an extension's panel
+// each have their own place to say it.
+async function jumpToCard(id, target) {
   setView(target);
   // setView('archive') starts the archive load; wait for that one rather than
   // start another (see refreshArchive). The board is drawn from state.
@@ -1960,23 +2026,51 @@ async function showLinkedCard(row) {
   }
   // The user may have moved to another tab during the wait. Then there is
   // nothing to jump to, and the tab they chose is left alone.
-  if (state.view !== target) return;
+  if (state.view !== target) return 'left';
   const panel = document.getElementById(target === 'archive' ? 'archiveList' : 'boardView');
   const node = Array.from(panel.querySelectorAll('.card')).find((n) => n.dataset.id === id);
-  if (!node) {
-    setView('issues');
-    issueSay(target === 'archive'
-      ? 'That card is no longer in the Archive.'
-      : 'That card is on the Board tab, but a filter hides it.');
-    // setView('board') hid the panel that held the Show card button, so focus
-    // fell to the page. Put it on the Issues panel, where the message is.
-    document.getElementById('issuesSection').focus();
-    return;
-  }
+  if (!node) return 'gone';
   state.flashCard = { id: id, until: Date.now() + 8000 };
   node.classList.add('card-flash');
   node.scrollIntoView({ block: 'center' });
   focusCardIn(panel, id);
+  return 'shown';
+}
+
+async function showLinkedCard(row) {
+  const target = row.card.archived ? 'archive' : 'board';
+  if (await jumpToCard(row.session, target) !== 'gone') return;
+  setView('issues');
+  issueSay(target === 'archive'
+    ? 'That card is no longer in the Archive.'
+    : 'That card is on the Board tab, but a filter hides it.');
+  // setView('board') hid the panel that held the Show card button, so focus
+  // fell to the page. Put it on the Issues panel, where the message is.
+  document.getElementById('issuesSection').focus();
+}
+
+// The same jump for an extension (its api's showCard). An extension names a
+// card by id alone, so this works out where the card is: on the board if the
+// page holds it, else the archive. It resolves { shown, where, why } and
+// never sends the user to the Issues tab, which is showLinkedCard()'s own
+// fallback: when the card cannot be shown, the view the user was on comes
+// back, and the extension says why in its own words.
+//
+//   why: 'hidden'   the card is on the board but not drawn (a filter, or it
+//                   is in Done and Show done is off)
+//        'missing'  the page has no such card on the board, and the archive
+//                   has none either. With a project filter on, the page holds
+//                   only that project's cards, so the card may be on the
+//                   board in another project.
+async function showCardForExtension(id) {
+  const key = String(id);
+  const from = state.view;
+  const onBoard = state.cards.some((c) => c.id === key);
+  const result = await jumpToCard(key, onBoard ? 'board' : 'archive');
+  if (result === 'shown') return { shown: true, where: onBoard ? 'board' : 'archive' };
+  if (result === 'left') return { shown: false, why: 'left' };
+  if (state.view !== from) setView(from);
+  return { shown: false, why: onBoard ? 'hidden' : 'missing', projectFilter: !!(state.project || state.projectMatch) };
 }
 
 function issueSessions(i) {
@@ -2058,6 +2152,11 @@ function issueNode(i) {
     issueSessions(i),
     issueHistory(i),
   ]);
+  // Sections from extensions (issue #68), after the core's own. The list is
+  // rebuilt only when an item changes (the signature check in renderIssues),
+  // so a section that shows an extension's own data asks for a redraw with
+  // its api's redraw() when that data changes.
+  extNodes('issueSection', { issue: i }).forEach((n) => body.appendChild(n));
   details.appendChild(body);
   return details;
 }
@@ -2856,6 +2955,10 @@ function cardNode(card, inArchive) {
       onclick: () => showIssuesForCard(card),
     }, ['Issues: ' + links.length]));
   }
+  // Badges from extensions (issue #68). Built here, inside the render, so the
+  // rebuild on the next poll draws them again; a hook gets the card and
+  // whether this is the Archive list.
+  extNodes('cardBadge', { card: card, archived: !!inArchive }).forEach((n) => badges.appendChild(n));
   const stale = !inArchive && isStale(card);
   if (stale) {
     const b = badge('stale', ['💤 ' + relTime(card.lastActiveAt)]);
@@ -3719,8 +3822,9 @@ function sourceLink(href, text, label, focusKey) {
 async function openSettings() {
   const dlg = document.getElementById('settingsDialog');
   if (dlg.open) return;
-  const [r, rc] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/columns')]);
+  const [r, rc, re] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/columns'), api('GET', '/api/extensions')]);
   const cur = (r.ok && r.json) || {};
+  renderExtensionSettings(re.ok && re.json && Array.isArray(re.json.extensions) ? re.json : null);
   const columns = (rc.ok && rc.json && rc.json.columns) || state.columns;
   // The same fallback as the poll settings below: with no stored answer, show
   // the server's default (Working only), not an empty list that a Save would
@@ -3828,6 +3932,111 @@ function watchedWindows() {
   return out;
 }
 
+// ----- extensions in the settings dialog (issue #68) -----
+
+// The names that were turned on when the dialog opened, sorted and joined.
+// The save compares its own list with this to know whether to reload.
+let settingsExtensionsOn = '';
+// Whether the dialog got the list of extensions when it opened. When it did
+// not, the rows are not drawn, and a Save must leave the extension settings
+// alone: three empty lists read from an empty dialog would turn every
+// extension off and clear what the user allowed each one.
+let settingsExtensionsRead = false;
+
+// One row per folder the server found: a box to turn it on, what it says it
+// is, what it reads from the server's environment, why it stopped (if it
+// did), and the two things the user can allow it. Built when the dialog
+// opens, like the watched-column rows above. Every string here comes from an
+// extension's own manifest, so all of it goes in as text (el() sets
+// textContent), never as markup.
+function renderExtensionSettings(data) {
+  settingsExtensionsRead = !!data;
+  if (!data) {
+    settingsExtensionsOn = '';
+    document.getElementById('settingExtensionList').replaceChildren();
+    document.getElementById('settingExtensionSections').replaceChildren();
+    document.getElementById('settingExtensionsHint').textContent = 'The list of extensions could not be read. Save changes the other settings and leaves the extensions as they are.';
+    return;
+  }
+  const rows = data.extensions.filter((x) => x && typeof x.name === 'string');
+  settingsExtensionsOn = rows.filter((x) => x.enabled).map((x) => x.name).sort().join(',');
+  const dir = typeof data.dir === 'string' ? data.dir : '';
+  document.getElementById('settingExtensionsHint').textContent = rows.length
+    // What the hint must not let anyone assume: the two "Let …" boxes are a
+    // limit on what the extension's SERVER code gets through its api. They
+    // are not a limit on its page script, and cannot be: client.js is a
+    // same-origin script, so it can fetch /api/issues, or post a move to
+    // Done, exactly as this file does. Turning an extension on is the one
+    // decision that covers its page code, and the hint says so.
+    ? 'An extension is a folder in ' + (dir || 'the extensions folder') + '. It does not run until you turn it on. Turn on only code that you trust: its server code runs with the same rights as the dashboard, and its page code can read all that this page shows and make each change that your buttons can make. The two "Let" boxes limit the server code only. The page reloads when you turn one on or off.'
+    : 'No extension is installed. An extension is a folder in ' + (dir || 'the extensions folder') + '.';
+  document.getElementById('settingExtensionList').replaceChildren(...rows.map((x) => {
+    const descId = 'extDesc-' + x.name;
+    const on = el('input', { type: 'checkbox', name: 'extensionOn', value: x.name, checked: x.enabled ? '' : null, 'aria-describedby': descId });
+    const grants = [];
+    if (x.hasServer) {
+      const security = el('input', { type: 'checkbox', name: 'extensionSecurity', value: x.name, checked: x.readSecurity ? '' : null, disabled: x.enabled ? null : '' });
+      const write = el('input', { type: 'checkbox', name: 'extensionWrite', value: x.name, checked: x.write ? '' : null, disabled: x.enabled ? null : '' });
+      // Disabled while the extension is off, like the activity windows: the
+      // ticks are kept and saved, but they do nothing then.
+      on.addEventListener('change', () => { security.disabled = !on.checked; write.disabled = !on.checked; });
+      grants.push(
+        el('label', { class: 'st-check' }, [security, el('span', { text: 'Let ' + (x.title || x.name) + ' read security items' })]),
+        el('label', { class: 'st-check' }, [write, el('span', { text: 'Let ' + (x.title || x.name) + ' change cards and items by itself (never to Done)' })]),
+      );
+    }
+    const secrets = Array.isArray(x.secrets) ? x.secrets.filter((s) => s && typeof s.name === 'string') : [];
+    const about = [x.description || 'No description.'];
+    if (secrets.length) {
+      about.push(' Reads from the server\'s environment: ' +
+        secrets.map((s) => s.name + (s.set ? ' (set)' : ' (not set)')).join(', ') + '.');
+    }
+    return el('div', { class: 'st-ext' }, [
+      el('label', { class: 'st-check' }, [on, el('span', { class: 'st-ext-title', text: (x.title || x.name) + (x.version ? ' ' + x.version : '') })]),
+      el('p', { class: 'pe-hint', id: descId, text: about.join('') }),
+      x.error ? el('p', { class: 'st-ext-error', text: (x.enabled ? 'Stopped after an error: ' : 'Cannot run: ') + x.error + (x.enabled ? ' Turn it off, save, and turn it on again to retry.' : '') }) : null,
+      grants.length ? el('div', { class: 'st-ext-grants' }, grants) : null,
+    ]);
+  }));
+
+  // The groups the running extensions draw for their own settings. A draw
+  // that throws leaves a line saying so in place of the group: the dialog,
+  // and every other setting in it, must still open.
+  document.getElementById('settingExtensionSections').replaceChildren(...ext.settings.map((s) => {
+    const box = el('div', { class: 'st-ext-box' }, []);
+    try { s.render(box); } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[extension ' + s.name + '] its settings failed to draw.', err);
+      box.replaceChildren(el('p', { class: 'st-ext-error', text: 'These settings could not be shown.' }));
+    }
+    return el('fieldset', { class: 'st-group st-ext-section' }, [el('legend', { text: s.title }), box]);
+  }));
+}
+
+function extensionSettingsValue() {
+  const ticked = (name) => Array.from(document.querySelectorAll('#settingExtensionList input[name="' + name + '"]'))
+    .filter((i) => i.checked).map((i) => i.value);
+  return { enabled: ticked('extensionOn'), readSecurity: ticked('extensionSecurity'), write: ticked('extensionWrite') };
+}
+
+// Ask each extension to save its own group. '' when all of them did, else the
+// first error as a sentence for the dialog's alert. save() answers nothing
+// (saved) or a string (why not); a throw or a rejection counts as a failure.
+async function saveExtensionSections() {
+  for (const s of ext.settings) {
+    if (typeof s.save !== 'function') continue;
+    try {
+      const problem = await s.save();
+      if (typeof problem === 'string' && problem) return s.title + ': ' + problem;
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[extension ' + s.name + '] its settings failed to save.', err);
+      return 'Could not save the ' + s.title + ' settings.';
+    }
+  }
+  return '';
+}
+
 (function wireSettingsDialog() {
   const dlg = document.getElementById('settingsDialog');
   document.getElementById('settingsOpen').addEventListener('click', openSettings);
@@ -3841,7 +4050,16 @@ function watchedWindows() {
     const err = document.getElementById('settingsError');
     err.textContent = '';
     frameList.removeAttribute('aria-invalid');
+    // Each running extension saves its own group first, through its own
+    // route, while it is still turned on: the POST below may turn it off.
+    const extError = settingsExtensionsRead ? await saveExtensionSections() : '';
+    if (extError) { err.textContent = extError; return; }
+    // null when the list could not be read: the key is then left out of the
+    // POST (JSON.stringify drops an undefined value), and the server's
+    // one-level merge keeps the stored lists.
+    const extensionLists = settingsExtensionsRead ? extensionSettingsValue() : null;
     const r = await api('POST', '/api/settings', {
+      extensions: extensionLists || undefined,
       usagePoll: {
         enabled: document.getElementById('settingUsagePoll').checked,
         intervalMs: parseInt(document.getElementById('settingUsageInterval').value, 10),
@@ -3864,6 +4082,15 @@ function watchedWindows() {
       return;
     }
     dlg.close();
+    // An extension was turned on or off: its page files are loaded by a
+    // <script> element, and a script that has run cannot be taken back out.
+    // Reloading is the only way to drop the code of one that was turned off
+    // (the issue's "removes all of its code from the page"), and the simplest
+    // way to load one that was turned on.
+    if (extensionLists && extensionLists.enabled.slice().sort().join(',') !== settingsExtensionsOn) {
+      location.reload();
+      return;
+    }
     // The keep-awake marks in the column headers follow the saved setting.
     // The server also pushes an SSE event, but this tab need not wait for it.
     refresh();
@@ -4180,6 +4407,15 @@ function setView(which) {
     document.getElementById('issueSort').value = state.issueSort;
     refreshIssues();
   }
+  // An extension's tab (issue #68): the core shows and hides its panel like
+  // any other, and tells the extension the tab is now in front.
+  const shown = TABS.find((t) => t.view === next);
+  if (shown && typeof shown.onShow === 'function') {
+    try { shown.onShow(); } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[extension] a tab failed to draw.', err);
+    }
+  }
 }
 
 // The count beside each tab label. Board is the number of cards actually
@@ -4197,14 +4433,23 @@ function renderTabCounts(boardVisible) {
   put('tabCountIssues', state.counts && state.counts.issues != null ? state.counts.issues : null);
 }
 
+// A tab the user picks, by pointer or by key. It also ends the wait for a
+// remembered extension tab (issue #68): once the user has chosen a view, a
+// late-loading extension must not pull them to another one.
+function chooseView(view) {
+  ext.wantedView = '';
+  setView(view);
+}
+
 TABS.forEach((t) => {
-  document.getElementById(t.tab).addEventListener('click', () => setView(t.view));
+  document.getElementById(t.tab).addEventListener('click', () => chooseView(t.view));
 });
 
 document.querySelector('.tabs').addEventListener('keydown', (e) => {
   const move = { ArrowRight: 1, ArrowLeft: -1, Home: 'first', End: 'last' }[e.key];
   if (!move) return;
   e.preventDefault();
+  ext.wantedView = '';
   // Derive the starting point from focus, not from state: they agree under
   // activation-follows-focus, but focus is the thing the key is acting on.
   const at = TABS.findIndex((t) => document.getElementById(t.tab) === document.activeElement);
@@ -4312,6 +4557,323 @@ notifyEl.addEventListener('change', async (e) => {
   state.notify = true;
   savePrefs();
 });
+
+// ---------- extensions (issue #68) ----------
+//
+// An extension's page file is /ext/<name>/client.js, a same-origin script
+// that loadExtensions() adds after this file has run. It starts with
+//
+//   Dashboard.extend('<name>', (api) => { … });
+//
+// and does everything through `api`. The hooks that put something INSIDE the
+// board or an issue item (cardBadge, issueSection) return nodes that the core
+// places while it renders; the hooks that add something BESIDE them (a tab, a
+// side panel, a group in ⚙ Settings) get an element of their own that the
+// core never rebuilds. That split is what the re-render rule in CLAUDE.md
+// comes to for an extension: it never has to fight render() for a node.
+//
+// The registry itself (`ext`) is declared near the top of the file.
+
+// Read a POST's server-sent events with fetch(). Not an EventSource: the page
+// keeps exactly one of those for the whole origin (see "live updates" below),
+// and an EventSource cannot POST. The connection lasts only as long as the
+// extension's route keeps the stream open. Resolves { ok, status, json }: ok
+// is true when the stream was read to its end, and json is the body of an
+// answer that was not a stream (a 403, a 400 with an error).
+async function readEventStream(path, body, onEvent, signal) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+    signal: signal,
+  });
+  if (!res.ok || (res.headers.get('content-type') || '').indexOf('text/event-stream') !== 0 || !res.body) {
+    let json = null;
+    try { json = await res.json(); } catch (_) { /* no JSON body */ }
+    return { ok: false, status: res.status, json: json };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    pending += decoder.decode(part.value, { stream: true });
+    let at = pending.indexOf('\n\n');
+    while (at !== -1) {
+      const block = pending.slice(0, at);
+      pending = pending.slice(at + 2);
+      at = pending.indexOf('\n\n');
+      let event = 'message';
+      let data = '';
+      block.split('\n').forEach((line) => {
+        if (line.slice(0, 7) === 'event: ') event = line.slice(7);
+        else if (line.slice(0, 6) === 'data: ') data += line.slice(6);
+      });
+      let parsed;
+      try { parsed = JSON.parse(data); } catch (_) { continue; }
+      // A handler that throws must not end the read: the rest of the stream
+      // still has to be drained, or the connection stays open.
+      try { onEvent(event, parsed); } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error('[extension] a stream handler failed.', err);
+      }
+    }
+  }
+  return { ok: true, status: res.status, json: null };
+}
+
+// ----- side panels -----
+//
+// A panel sits at the right edge, beside whichever view is showing, and stays
+// open while the board under it refreshes (it lives in #sidePanels, outside
+// <main>). One at a time. It is a complementary landmark (<aside>) named by
+// its heading, opened by a toggle button in the top bar that says whether it
+// is open (aria-expanded). It is not a dialog: the board stays usable, so
+// focus is not trapped, and Escape inside the panel closes it and returns
+// focus to the button.
+
+// The width at which the panel stops sitting beside the page and covers it
+// (the same number as the media query in styles.css; change both together).
+const SIDE_COVERS = window.matchMedia('(max-width: 900px)');
+// What the panel covers at that width: everything on the page but the panel
+// itself and the dialogs (which open in the top layer, above it).
+const SIDE_BEHIND = ['.skip-link', 'header.topbar', '#usageStrip', '#viewPanels'];
+
+function syncSidePanels() {
+  ext.panels.forEach((p) => {
+    const open = p.key === ext.openPanel;
+    p.aside.classList.toggle('hidden', !open);
+    p.button.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  document.body.classList.toggle('side-open', !!ext.openPanel);
+  // While the panel covers the page, the page behind it is inert: out of the
+  // tab order and out of the accessibility tree. Without this, Tab from the
+  // panel's last control went to a button that was on screen nowhere, and
+  // focus sat there unseen (WCAG 2.4.11, Focus Not Obscured). The panel's
+  // own close button and Esc are the way back, and closing it lifts this
+  // before focus returns to the toggle. Beside the page (wider windows)
+  // nothing is covered and nothing is inert.
+  const covered = !!ext.openPanel && SIDE_COVERS.matches;
+  SIDE_BEHIND.forEach((sel) => {
+    const node = document.querySelector(sel);
+    if (node) node.toggleAttribute('inert', covered);
+  });
+}
+// A window that is resized across the width (or zoomed) changes which case
+// applies while the panel is open.
+SIDE_COVERS.addEventListener('change', syncSidePanels);
+
+function setSidePanel(key, moveFocus) {
+  const was = ext.panels.find((p) => p.key === ext.openPanel) || null;
+  const next = ext.panels.find((p) => p.key === key) || null;
+  ext.openPanel = next ? next.key : '';
+  // A deliberate open or close is the user's answer; stop waiting to restore
+  // the remembered one.
+  ext.wantedPanel = '';
+  syncSidePanels();
+  savePrefs();
+  // onOpen and onClose get { byUser }: true for a press of the button, false
+  // when the page restores the panel that was open last time. An extension
+  // that puts focus in its panel on open must do so only for the first, or
+  // every page load would start with focus inside the panel.
+  const call = (p, fn) => {
+    if (!p || typeof p[fn] !== 'function') return;
+    try { p[fn]({ byUser: !!moveFocus }); } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[extension] a side panel failed.', err);
+    }
+  };
+  if (was && was !== next) call(was, 'onClose');
+  if (next && next !== was) {
+    call(next, 'onOpen');
+    // onOpen may have put focus where the extension wants it (its text box).
+    // If it did not, the heading takes it, so a keyboard or screen reader
+    // user lands in the panel that just appeared and hears its name.
+    if (moveFocus && !next.aside.contains(document.activeElement)) next.heading.focus();
+  }
+  if (!next && was && moveFocus) was.button.focus();
+}
+
+function addSidePanel(name, opts) {
+  const o = opts || {};
+  const id = String(o.id || 'panel');
+  const key = name + ':' + id;
+  if (!EXT_KEY_RE.test(key)) throw new Error('addPanel(): id must be lower-case letters, digits and hyphens');
+  if (ext.panels.some((p) => p.key === key)) throw new Error('addPanel(): "' + id + '" is already added');
+  const title = String(o.title || ext.titles[name] || name);
+  const domId = 'sidePanel-' + name + '-' + id;
+  const heading = el('h2', { id: domId + '-title', tabindex: '-1', text: title }, []);
+  const body = el('div', { class: 'side-body' }, []);
+  const aside = el('aside', { id: domId, class: 'side-panel hidden', 'aria-labelledby': domId + '-title' }, [
+    el('div', { class: 'side-head' }, [
+      heading,
+      el('button', { type: 'button', class: 'dialog-close', 'aria-label': 'Close ' + title, title: 'Close (Esc)', onclick: () => setSidePanel('', true) }, ['×']),
+    ]),
+    body,
+  ]);
+  aside.addEventListener('keydown', (e) => {
+    // Escape belongs first to anything inside that handles it (an open list,
+    // a control that called preventDefault); only an unclaimed one closes.
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    e.preventDefault();
+    setSidePanel('', true);
+  });
+  const button = el('button', {
+    type: 'button', class: 'ghost small side-toggle', 'aria-expanded': 'false', 'aria-controls': domId,
+    onclick: () => setSidePanel(ext.openPanel === key ? '' : key, true),
+  }, [String(o.label || title)]);
+  // Before ⚙ Settings, with the other controls that mean the same on every tab.
+  const settingsBtn = document.getElementById('settingsOpen');
+  settingsBtn.parentNode.insertBefore(button, settingsBtn);
+  document.getElementById('sidePanels').appendChild(aside);
+  const panel = { key: key, button: button, aside: aside, heading: heading, onOpen: o.onOpen, onClose: o.onClose };
+  ext.panels.push(panel);
+  if (typeof o.render === 'function') o.render(body);
+  // The panel that was open when the page was last used opens again, without
+  // taking focus: the page has only just loaded, and focus belongs to the user.
+  if (ext.wantedPanel === key) setSidePanel(key, false);
+  else syncSidePanels();
+  return {
+    body: body,
+    open() { setSidePanel(key, true); },
+    close() { if (ext.openPanel === key) setSidePanel('', true); },
+    isOpen() { return ext.openPanel === key; },
+  };
+}
+
+// ----- tabs -----
+
+// A tab in the view switcher with a panel of its own in <main>. It joins the
+// same tablist as the four core views, so the roving tabindex, the arrow keys
+// and activation-follows-focus all apply to it with no code of its own.
+function addExtensionTab(name, opts) {
+  const o = opts || {};
+  const id = String(o.id || 'tab');
+  const key = name + ':' + id;
+  if (!EXT_KEY_RE.test(key)) throw new Error('addTab(): id must be lower-case letters, digits and hyphens');
+  const view = 'ext:' + key;
+  if (TABS.some((t) => t.view === view)) throw new Error('addTab(): "' + id + '" is already added');
+  const tabId = 'tabExt-' + name + '-' + id;
+  const panelId = 'viewExt-' + name + '-' + id;
+  const count = el('span', { class: 'tab-count' }, []);
+  const tab = el('button', {
+    type: 'button', class: 'tab', role: 'tab', id: tabId, 'aria-controls': panelId, 'aria-selected': 'false', tabindex: '-1',
+    onclick: () => chooseView(view),
+  }, [String(o.label || ext.titles[name] || name) + ' ', count]);
+  const panel = el('section', { id: panelId, class: 'ext-view hidden', role: 'tabpanel', 'aria-labelledby': tabId, tabindex: '0' }, []);
+  document.querySelector('.tabs').appendChild(tab);
+  document.getElementById('viewPanels').appendChild(panel);
+  TABS.push({ view: view, tab: tabId, panel: panelId, onShow: typeof o.onShow === 'function' ? o.onShow : null });
+  if (typeof o.render === 'function') o.render(panel);
+  // The tab the page was on when it was last used, if the user has not picked
+  // another view while this extension was loading.
+  if (ext.wantedView === view) { ext.wantedView = ''; setView(view); }
+  return {
+    panel: panel,
+    setCount(n) { count.textContent = n == null ? '' : String(n); },
+    show() { chooseView(view); },
+  };
+}
+
+// ----- the api -----
+
+function extensionApi(name) {
+  const hook = (kind) => (fn) => {
+    if (typeof fn !== 'function') throw new Error(kind + '(): a function is required');
+    ext.hooks[kind].push({ name: name, fn: fn });
+  };
+  const base = '/api/ext/' + name;
+  return {
+    name: name,
+    // The same constructor the core uses: text goes in as text, never as
+    // markup, unless the caller asks for `html` (and an extension that shows
+    // text a session wrote must not).
+    el: el,
+    // The extension's own routes, /api/ext/<name>/…: { status, ok, json }.
+    request(method, path, body) { return api(method, base + path, body); },
+    // POST to one of its routes and read the server-sent events it answers
+    // with: onEvent(event, data) for each. `signal` is an AbortSignal.
+    stream(path, body, onEvent, signal) { return readEventStream(base + path, body, onEvent, signal); },
+    // The dashboard's own API, for a change the USER asked for with a click.
+    // It goes through the same routes and the same write gate as the core's
+    // own buttons, with the user's rights: any core route, a move to Done
+    // and a settings save included. Nothing here narrows it by the
+    // extension's grants, and that is deliberate. Those grants bind the
+    // extension's SERVER code (buildApi() in lib/extensions.js). A page
+    // script is same-origin and can call fetch() itself, so a filter in this
+    // function, or on state() below, would look like a boundary and be none.
+    // The boundary for page code is the user's choice to turn the extension
+    // on; the README and the Settings hint say so.
+    dashboard(method, path, body) { return api(method, path, body); },
+    // What the page holds now, security items included (state.issues is the
+    // unfiltered GET /api/issues). Read it; do not change it.
+    state() { return { cards: state.cards, columns: state.columns, issues: state.issues, view: state.view }; },
+    // Fetch the board again and redraw it.
+    refresh() { return refresh(); },
+    // Redraw from what the page already holds: after a badge's or a section's
+    // own data changed. The issue list is forced, because its signature check
+    // would otherwise see no change.
+    redraw() { render(); if (state.view === 'issues') renderIssues(true); },
+    // Go to a card, on the board or in the archive, and put focus on it.
+    // Resolves { shown: true, where } or { shown: false, why }; see
+    // showCardForExtension().
+    showCard(id) { return showCardForExtension(id); },
+    addTab(opts) { return addExtensionTab(name, opts); },
+    addPanel(opts) { return addSidePanel(name, opts); },
+    cardBadge: hook('cardBadge'),
+    issueSection: hook('issueSection'),
+    onRefresh: hook('refresh'),
+    // A group in ⚙ Settings: render(box) runs each time the dialog opens, and
+    // save() when the user presses Save. save() answers nothing when it
+    // saved, or a sentence saying why it did not.
+    settingsSection(opts) {
+      const o = opts || {};
+      if (typeof o.render !== 'function') throw new Error('settingsSection(): render is required');
+      ext.settings.push({ name: name, title: String(o.title || ext.titles[name] || name), render: o.render, save: o.save });
+    },
+  };
+}
+
+// The one global an extension's script uses. extend() runs the setup once,
+// and only for a name the server listed as turned on: a script that got onto
+// the page some other way is not handed the api.
+window.Dashboard = {
+  extend(name, setup) {
+    if (!ext.allowed.has(name) || ext.started.has(name) || typeof setup !== 'function') return;
+    ext.started.add(name);
+    const before = ext.hooks.cardBadge.length + ext.hooks.issueSection.length;
+    try { setup(extensionApi(name)); } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[extension ' + name + '] did not start.', err);
+    }
+    // The board was drawn before this script loaded. If the extension added a
+    // badge or a section, draw again now, or its first badges would wait for
+    // the next poll (up to 15 seconds).
+    if (ext.hooks.cardBadge.length + ext.hooks.issueSection.length !== before) {
+      render();
+      if (state.view === 'issues') renderIssues(true);
+    }
+  },
+};
+
+// Ask the server which extensions are on and add their page files. With none
+// (the normal case) this is one small request and nothing else. The name goes
+// into a URL, so it is checked against the same shape the server holds folder
+// names to, and the script is a same-origin file: script-src 'self' allows
+// it, and nothing here is ever inline.
+async function loadExtensions() {
+  const r = await api('GET', '/api/extensions');
+  const rows = r.ok && r.json && Array.isArray(r.json.extensions) ? r.json.extensions : [];
+  rows.forEach((row) => {
+    if (!row || !row.client || typeof row.name !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(row.name)) return;
+    if (ext.allowed.has(row.name)) return;
+    ext.allowed.add(row.name);
+    ext.titles[row.name] = typeof row.title === 'string' && row.title ? row.title : row.name;
+    if (row.styles) document.head.appendChild(el('link', { rel: 'stylesheet', href: '/ext/' + row.name + '/client.css' }, []));
+    document.body.appendChild(el('script', { src: '/ext/' + row.name + '/client.js' }, []));
+  });
+}
 
 // ---------- live updates ----------
 // SSE is the primary signal; polling stays as a fallback (3s when SSE is down,
@@ -4448,3 +5010,6 @@ function schedulePoll() {
 refresh().catch(() => { /* the poll below retries */ });
 try { initSSE(); } catch (_) { /* no live stream in this environment; poll on */ }
 schedulePoll();
+// Last, and never awaited: the board must draw and keep polling whether or
+// not the extension list can be read, and whatever an extension's script does.
+loadExtensions().catch(() => { /* no extensions this time; the board is unaffected */ });

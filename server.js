@@ -19,6 +19,7 @@ const origin = require('./lib/origin');
 const pendingEnds = require('./lib/pending-ends');
 const hibearnate = require('./lib/hibearnate');
 const issues = require('./lib/issues');
+const extensionsLib = require('./lib/extensions');
 
 const VERSION = require('./package.json').version;
 
@@ -39,6 +40,11 @@ let settings = null;     // { getSettings, updateSettings } (lib/settings.js)
 let usage = null;        // lib/usage.js
 let repo = null;         // lib/repo.js
 let skipPrompts = null;  // lib/skip-prompts.js
+// The extension host (issue #68, lib/extensions.js): which extensions run,
+// their routes under /api/ext/<name>/ and their page files under /ext/<name>/.
+// Never null once createServer() has run; with `extensions: false` it is a
+// host over no folder, which finds nothing.
+let extensions = null;
 // The port the listening socket bound, for the write gate (lib/origin.js).
 // Taken from server.address() on 'listening', never re-read from PORT or
 // data/server.port, so an edit to that file while the server runs cannot
@@ -149,6 +155,82 @@ function issueLinksBySession() {
     }
   }
   return map;
+}
+
+// ---------- extensions (issue #68) ----------
+//
+// What an extension can reach, as plain functions. lib/extensions.js wraps
+// each one (it copies what a read returns, leaves out security items the user
+// has not allowed, checks the write grant, and refuses Done), so this list is
+// the whole surface: an extension never gets `store` or `issueStore`
+// themselves, or a path into data/. Every function reads the module bindings
+// when it is called, not when this object is built, like the routes do.
+//
+// The writes are the same store methods the routes call, so an extension's
+// change is validated and logged in the card's or the item's history like any
+// other. There is deliberately no archive, no end, no delete and no "done"
+// here: see the write part of buildApi() in lib/extensions.js.
+function extensionCore() {
+  const issueView = (i) => Object.assign({}, i, {
+    severityKey: issues.effectiveSeverity(i), linkedSessions: linkedSessions(i),
+  });
+  return {
+    version: VERSION,
+    cards: () => store.withProjectMeta(store.listCards(null)),
+    archive: () => store.withProjectMeta(store.listArchive()),
+    card: (id) => {
+      const raw = store.getCardAnywhere(id);
+      if (!raw) return null;
+      return Object.assign({}, store.withProjectMeta([raw])[0], { archived: !store.getCard(id) });
+    },
+    columns: () => store.listColumns(),
+    projects: () => store.projectSummary(),
+    issues: () => issueStore.list().map(issueView),
+    issue: (id) => { const i = issueStore.get(id); return i ? issueView(i) : null; },
+    issueNotes: (id) => { const i = issueStore.get(id); return i ? sessionNotes(i) : null; },
+    // The ids of every session linked to a security item (the session that
+    // added it, each one that changed it, each stored link). The host hides
+    // the cards of these sessions from an extension that may not read
+    // security items; see hiddenSessions() in lib/extensions.js.
+    securitySessions: () => {
+      const ids = [];
+      for (const i of issueStore.list()) {
+        if (i.kind !== 'security') continue;
+        for (const row of issues.sessionLinks(i)) ids.push(row.session);
+      }
+      return ids;
+    },
+    issueMeta: () => ({
+      kinds: issues.KINDS,
+      roles: issues.LINK_ROLES,
+      statuses: issues.STATUSES,
+      done: Array.from(issues.DONE_STATUSES),
+      severities: issues.SEVERITY_LEVELS,
+      bounty: issues.BOUNTY_LEVELS,
+    }),
+    settings: () => settings.getSettings(),
+    moveCard: (id, column) => store.moveCard(id, column, false),
+    setCardNote: (id, text) => store.updateCard(id, { userNote: text }),
+    updateIssue: (id, patch, who) => issueStore.update(id, patch, who),
+    linkIssue: (id, link, who) => issueStore.link(id, link, who),
+  };
+}
+
+// One page file of a running extension: /ext/<name>/client.js or
+// /ext/<name>/client.css, and nothing else. The host decides (clientFile() in
+// lib/extensions.js): an extension that is off, failed or unknown serves no
+// file, and no URL can name its server.js. The file is same-origin, which is
+// what lets the page load it under script-src 'self' with no change to the
+// policy. Called from route(), so inside the listener's try/catch.
+function serveExtensionFile(req, res, pathname) {
+  const m = pathname.match(/^\/ext\/([^/]+)\/([^/]+)$/);
+  const found = m && (req.method === 'GET' || req.method === 'HEAD') ? extensions.clientFile(m[1], m[2]) : null;
+  if (!found) { res.writeHead(404); res.end('Not found'); return; }
+  fs.readFile(found.path, (err, buf) => {
+    if (err) { res.writeHead(404); res.end('Not found'); return; }
+    res.writeHead(200, { 'Content-Type': found.type, 'Cache-Control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : buf);
+  });
 }
 
 const PUBLIC_DIR = path.resolve(config.ROOT, 'public');
@@ -293,6 +375,22 @@ async function handleApi(req, res, pathname, query) {
   // tested without standing a server up.
   if (!origin.allowsRequest(method, req, boundPort)) {
     return sendJson(res, 403, { error: 'forbidden' });
+  }
+
+  // Extension routes (issue #68): /api/ext/<name>/…. Dispatched here and
+  // nowhere else, which is the point: the check above has already run, so an
+  // extension route is behind the same gate as every core route the day the
+  // extension adds it, and an extension has no way to register one outside
+  // it. The host answers 404 for a name that is not a running extension.
+  const em = pathname.match(/^\/api\/ext\/([^/]+)(\/.*)?$/);
+  if (em) {
+    return extensions.handle(req, res, em[1], em[2] || '/', query, { sendJson: sendJson });
+  }
+  // What the page and ⚙ Settings need to know: each folder found, whether it
+  // is on, and whether it has page files to load. A secret is named and
+  // marked set or not set, never sent.
+  if (method === 'GET' && pathname === '/api/extensions') {
+    return sendJson(res, 200, { extensions: extensions.list(), dir: extensions.dir || '' });
   }
 
   // GET endpoints
@@ -569,7 +667,24 @@ async function handleApi(req, res, pathname, query) {
       const framingError = settingsLib.framingPatchError(body.framing);
       if (framingError) return sendJson(res, 400, { error: framingError, field: 'framing' });
     }
+    // The extension lists (issue #68). A list that is not a list of names is
+    // refused, like the two settings above. A well-formed name with no folder
+    // under extensions/ is dropped, so the settings never hold a name that
+    // would turn an extension on the day a folder with that name appears.
+    if ('extensions' in body) {
+      const extError = settingsLib.extensionsPatchError(body.extensions);
+      if (extError) return sendJson(res, 400, { error: extError, field: 'extensions' });
+      const found = new Set(extensions.discover().map((d) => d.name));
+      const next = Object.assign({}, body.extensions);
+      for (const key of settingsLib.EXTENSION_LISTS) {
+        if (key in next) next[key] = next[key].filter((name) => found.has(name));
+      }
+      body.extensions = next;
+    }
     const merged = settings.updateSettings(body);
+    // Load what was just turned on and unload what was turned off, now. The
+    // page reloads itself after such a save to pick up or drop the page files.
+    extensions.sync();
     applyUsagePollTimer();
     // At once, not at the next renewal tick: un-ticking the only busy column
     // should release the lease now, and ticking one should take it now.
@@ -857,6 +972,7 @@ function route(req, res) {
     });
     return;
   }
+  if (pathname.startsWith('/ext/')) return serveExtensionFile(req, res, pathname);
   serveStatic(req, res, pathname);
 }
 
@@ -919,6 +1035,13 @@ let generation = 0;
 //   background   false turns off the busy lease, the pending-end drain, the
 //                repo-link backfill, the watched-column prune and the usage
 //                poll. Default true.
+//   extensions   false: no extension folder at all. An object sets the host's
+//                { dir, dataDir, env, log } (lib/extensions.js); a route test
+//                points dir at a fixture folder and dataDir at a temp folder.
+//                Default: the real extensions/ folder and data/. Whatever the
+//                folder holds, only the extensions the settings store turns
+//                on are ever loaded, so a test with an in-memory settings
+//                store runs none unless it turns one on.
 //
 // Returns { server, store, issueStore, listen(port, host, cb), close(cb) }.
 // One server per process: the routes read module bindings, so a second call
@@ -935,6 +1058,22 @@ function createServer(opts) {
   repo = o.repo || require('./lib/repo');
   skipPrompts = o.skipPrompts || require('./lib/skip-prompts');
   runBackground = o.background !== false;
+  // The extension host. Built here, but it loads nothing yet: sync() runs on
+  // 'listening' (below), so an instance that loses the port race and exits on
+  // EADDRINUSE never runs an extension's code against its stale snapshot.
+  const ext = o.extensions && typeof o.extensions === 'object' ? o.extensions : {};
+  extensions = extensionsLib.createHost({
+    dir: o.extensions === false ? null : (ext.dir || config.extensionsDir()),
+    dataDir: ext.dataDir || config.DATA_DIR,
+    // Through the binding, not a copy of it, so the host reads whichever
+    // settings store this server was built with.
+    settings: { getSettings: () => settings.getSettings() },
+    core: extensionCore(),
+    env: ext.env || process.env,
+    // eslint-disable-next-line no-console
+    log: ext.log || ((text) => console.error(text)),
+    readBody: readBody,
+  });
 
   const changed = () => sseBroadcast('event: changed\ndata: {}\n\n');
   store.on('change', changed);
@@ -949,6 +1088,13 @@ function createServer(opts) {
   srv.on('listening', () => {
     const addr = srv.address();
     boundPort = addr && typeof addr === 'object' ? addr.port : null;
+    // Load the extensions the settings turn on. A failure in one is caught
+    // inside the host (it is turned off and logged); the try is for a fault
+    // in the host itself, which must not keep the board from starting.
+    try { extensions.sync(); } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[server] extensions did not load: ' + ((err && err.message) || err));
+    }
   });
 
   // `cb` runs before the background work starts, which is the order the
@@ -971,6 +1117,7 @@ function createServer(opts) {
     sseClients.clear();
     store.removeListener('change', changed);
     issueStore.removeListener('change', changed);
+    try { extensions.close(); } catch (_) { /* ignore */ }
     srv.close(cb);
     // An idle keep-alive socket would otherwise hold close() open until it
     // times out. Node 18.2 and later.

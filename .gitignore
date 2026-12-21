@@ -6,6 +6,12 @@
 # Private working notes (research, drafts, reference documents). Never commit.
 /private/
 
+# Extensions (issue #68). Each one is its own repository, or a plain local
+# folder, kept beside the code so they can all be managed from this project.
+# This repository tracks none of them: an extension has its own history, and
+# one user's set of extensions is not another's. See "Extensions" in README.md.
+/extensions/
+
 # Dependencies
 node_modules/
 
