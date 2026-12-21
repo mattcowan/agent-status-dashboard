@@ -42,10 +42,23 @@ the feature works.
    — very likely client-confidential. It is gitignored; keep it that way, and
    never paste its contents into a commit message, an issue, or a README
    example.
-5. **Claude never marks a card Done.** The `done` column is the user's alone.
-   The CLI has no `done` subcommand and must not grow one. `status.js end`
-   (issue #33) is not an exception: it sets `sessionEndedAt` only, never the
-   column, and only when the user has turned the `selfEnd` setting on.
+5. **Only the user's own click marks a card Done.** The `done` column is the
+   user's alone. The CLI has no `done` subcommand and must not grow one.
+   `status.js end` (issue #33) is not an exception: it sets `sessionEndedAt`
+   only, never the column, and only when the user has turned the `selfEnd`
+   setting on. The extension api (issue #68) holds the same line on the
+   server: `api.write.moveCard()` refuses a column of kind `done` as the
+   target, and a card that is in one as the source (Done is the user's in
+   both directions), and there is no archive call, because archiving records
+   a card as Done.
+
+   What this does and does not rule out (the user's decision of 2026-12-19,
+   for the dashboard assistant, issue #76): a program may **propose** moves to
+   Done, as a list on the page, and the user may apply the list with a click.
+   The move is then made by the page, through the same route as the user's
+   own drag or the selection bar's Mark done, so it is still the user who
+   marked the card Done. What stays forbidden is any path where a session, a
+   model or an extension's server code puts a card in Done without that click.
 
 ---
 
@@ -179,6 +192,92 @@ lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
                      folder, branch, card text for `issue notes`) is in
                      server.js, so this file still never imports the board
                      store.
+lib/extensions.js    the extension host (issue #68). An extension is a folder
+                     under extensions/ (extension.json, server.js, client.js,
+                     client.css, all optional but one of the two .js files).
+                     This file is the ONE door between an extension and the
+                     dashboard: it never hands over the Store, the IssueStore,
+                     a path into data/ or req/res. An extension's server code
+                     gets `api` (buildApi()), and every read and write of it
+                     goes through `core`, a plain object of functions that
+                     server.js builds (extensionCore()). The rules live in
+                     buildApi(), in one place:
+                       * reads return JSON copies, never live store objects;
+                       * a security item does not exist for an extension
+                         without the user's readSecurity grant: not in a
+                         list, not by id, not through its notes, and not as
+                         the target of a write. The same grant covers the
+                         CARDS of the sessions linked to a security item
+                         (hiddenSessions(), from core.securitySessions()):
+                         the item is a summary, and the unreported details
+                         are in that session's card text. Such a card is
+                         hidden whole, a project row loses its name as
+                         "latest card", and a non-security item it also
+                         touched shows the session with no card. This fails
+                         closed on purpose; do not narrow it to "only the
+                         card text that mentions the item", nothing here can
+                         tell which text is which;
+                       * writes need the user's write grant, run the same
+                         store methods as the core routes, and cannot reach
+                         Done (hard constraint 5): no archive, no end, no
+                         delete is offered at all;
+                       * a secret is an environment value the manifest names;
+                         it goes to the extension's server code only, and
+                         log() and the stored failure reason have it removed:
+                         every value that is set, whatever its length, the
+                         longest first (so a value that starts with another
+                         leaves no tail).
+                     The two grants bind the extension's SERVER code only.
+                     Its client.js is a same-origin page script with the
+                     user's rights: it can fetch /api/issues (security items
+                     included) and post any core route (a move to Done, a
+                     settings save, and so its own two grants and another
+                     extension's on switch). The page api does not filter by grant,
+                     on purpose: fetch() would bypass any filter, and a
+                     filter there would read as a boundary that is not one.
+                     Turning an extension on is the decision that covers its
+                     page code; README and the Settings hint say so. Do not
+                     write docs that say "an extension cannot…" about
+                     anything only the server api enforces.
+                     NOT a sandbox: server.js of an extension is local Node
+                     code with the server's rights. That is why nothing is
+                     ever loaded unless settings.extensions.enabled names it
+                     (default: empty), and why sync() runs on 'listening',
+                     not in createServer(): an EADDRINUSE loser must not run
+                     extension code against its stale snapshot.
+                     Lifecycle: sync() loads what was turned on and unloads
+                     what was turned off (every in-flight request's
+                     ctx.signal is aborted and the host then ends its
+                     response itself, a 503 or the end of the stream, because
+                     a handler may never look at the signal; then dispose(),
+                     then the folder's modules leave require.cache, by the
+                     real path load() recorded, so on-again runs the files
+                     as they are now, also when the folder was deleted and
+                     put back meanwhile). A disposer that an async activate()
+                     returns after the unload is run at once, not dropped. Unloading does NOT revoke the api
+                     object: code of the old instance that is still running
+                     can still call it. Two things follow, and both have a
+                     test: the secret names are remembered per name for the
+                     life of the host (secretNames; a load adds to the list
+                     and never replaces it), so a line logged after
+                     the unload is still redacted; and a request that
+                     outlived its instance and then throws is logged, and
+                     does not turn off the fresh instance that replaced it. A throw at load, or a route that
+                     throws or rejects, turns the extension off for the life
+                     of the process (failed map) until the user turns it off
+                     and on. A route that never answers is a 500, not a
+                     failure of the extension. A floating promise an
+                     extension does not await is NOT caught: it reaches the
+                     process's uncaughtException handler like any other.
+                     The promise a disposer returns is not such a promise:
+                     the host calls dispose() itself, in runDisposer(), so
+                     it handles a throw and a rejection there, logs either,
+                     and changes nothing else (the extension was going away).
+                     Page files: only client.js and client.css are ever
+                     served (clientFile()), and only for a running extension.
+                     Data: data/ext-<name>.json and data/ext-<name>.<key>.json
+                     (the "." separator cannot appear in a name or a key, so
+                     two extensions' files cannot collide).
 bin/status.js        the one CLI: hook subcommands, Claude subcommands,
                      `issue` (the Issues tab), ensure-server, session
                      resolution
@@ -200,6 +299,10 @@ test/                node:test suites (no runner dependency)
                      grouped. It is what bumps the pinned SHAs above. Also
                      kept in step with Hibearnate's copy.
 examples/            hook JSON, CLAUDE.md snippet, /post-status — setup copy
+extensions/          one folder per extension. gitignored: each extension is
+                     its own repository or a local folder, and this
+                     repository tracks none. AGENT_STATUS_EXTENSIONS (an
+                     absolute path) points the server at another folder.
 data/                runtime state. gitignored. see constraint 4.
 ```
 
@@ -272,6 +375,16 @@ npm test                           # node --test over test/
   file, the `EADDRINUSE` exit and the process handlers live in `main()`, so a
   test never gets them. One server per process: the routes read module
   bindings, so a second `createServer()` before `close()` throws.
+- **Extension tests** (`test/extensions.test.js`) pass `extensions: { dir,
+  dataDir, env, log }` to `createServer()`: a temp folder of extensions
+  written by `before()`, a temp data folder, a stand-in environment for
+  secrets, and a log sink. The fixture extensions are written at run time and
+  are NOT files under `test/`: `node --test` runs every `.js` file in a folder
+  named `test`, so a fixture's `server.js` there would be run as a test. With
+  no `extensions` option the host looks at the real `extensions/` folder, but
+  loads only what the settings store turns on, so a suite with an in-memory
+  settings store runs no extension unless it turns one on. `extensions:
+  false` gives a host over no folder.
 - `lib/origin.js` is a pure function of two headers and a port precisely so
   the gate can be tested without binding a port. Keep new security decisions
   equally testable.
@@ -343,6 +456,21 @@ One file, no framework, no build. Conventions in force:
   only syncs it in place. A per-card control that takes focus (the note
   editor, the selection checkbox) needs its focus put back after the rebuild —
   see `focusedNoteControl()` and the `data-select-id` restore in `render()`.
+- **The board's sideways scrollbar is a second element, `#boardScroll`.**
+  `#boardView` scrolls sideways inside its own box, and that box's scrollbar
+  is at the bottom of the board, which on a real board is several screens
+  down. A side panel (issue #68) takes 420px, five columns stop fitting, and
+  the columns off to the right could then be reached only from the end of the
+  page. `#boardScroll` is a one-line scroll box after the board with
+  `position: sticky; bottom: 0`; `syncBoardScroll()` gives it the board's
+  scroll width, shows it only when the board overflows, and hides the board's
+  own scrollbar meanwhile (`.proxied`). The two positions are copied to each
+  other with a pixel of slack (`copyScrollLeft()`), which is what stops an
+  echo at fractional zoom. It is `aria-hidden` with `tabindex="-1"`: the
+  board itself is the keyboard's scroll target. Anything new that changes how
+  much of the board fits without a `render()` must call `syncBoardScroll()`
+  (`setView()` and `syncSidePanels()` do); the `ResizeObserver` is only the
+  net under that, and it runs a frame late.
 - **State lives in the `state` object at the top**, preferences persist through
   `loadPrefs()`/`savePrefs()` into one `localStorage` key. **Every persisted
   value is validated on read** against a known set, because a stale or
@@ -356,6 +484,50 @@ One file, no framework, no build. Conventions in force:
   per tab meant six open dashboards starved every subsequent `fetch`. One tab
   holds a Web Lock, owns the only stream, and fans events out over
   `BroadcastChannel`. Do not open an `EventSource` anywhere else.
+- **Extensions reach the page through `Dashboard.extend(name, setup)`** (issue
+  #68; the "extensions" section near the end of the file, and the `ext`
+  registry near the top). `loadExtensions()` asks `GET /api/extensions` and
+  adds a same-origin `<script src="/ext/<name>/client.js">` (and a
+  stylesheet) for each running extension, after everything else at boot and
+  never awaited: the board draws and polls whatever an extension does. The
+  hooks follow the re-render rule above by construction, in two kinds:
+  - *inside* the core's render (`cardBadge`, `issueSection`): the hook
+    returns a node and the core places it during the render, because a node
+    added from outside would be gone at the next poll. They run through
+    `extNodes()`, which removes a hook that throws, so one bad extension
+    cannot leave the board half drawn on every poll.
+  - *beside* it (`addTab`, `addPanel`, `settingsSection`): the extension gets
+    an element of its own that `render()` never touches. A tab joins the real
+    tablist (`TABS` is pushed to, so roving tabindex and the arrow keys just
+    work); a side panel lives in `#sidePanels`, outside `<main>`.
+  An extension's tab and open panel are persisted (`view: 'ext:name:id'`,
+  `sidePanel: 'name:id'`), validated by shape on read, and only restored when
+  an extension registers exactly that key (`ext.wantedView`/`wantedPanel`),
+  because at `loadPrefs()` time no extension script has run and it may never.
+  A restored panel must not take focus: `onOpen({ byUser: false })`.
+  At 900px and under a panel covers the page (styles.css), and then the page
+  behind it is made `inert` (`syncSidePanels()`, `SIDE_BEHIND`): otherwise
+  Tab leaves the panel for controls that are on screen nowhere (WCAG 2.4.11).
+  The width is written twice, in the media query and in `SIDE_COVERS`; change
+  both together. `api.showCard()` goes through `showCardForExtension()`, not
+  `showLinkedCard()`: the latter falls back to the Issues tab, which is wrong
+  for a caller that is not on it.
+  Turning an extension on or off reloads the page (`location.reload()` after
+  the settings save): a script that has run cannot be taken back out. That
+  covers the tab that saved. Every OTHER tab finds out from the board poll:
+  `GET /api/board` carries `extensions`, the names whose page files are
+  served now (`extensions.clientNames()`, from memory, no disk read), and
+  `extensionWentAway()` reloads a tab that runs one that is no longer in the
+  list. Only a name going away reloads; a list the server does not send (an
+  older server under a newer page) is not an answer; and a tab reloads for
+  this at most once a minute (`sessionStorage`), so a fault can never turn
+  the board into a reload loop. The user chose the reload over a notice
+  (2026-12-21): "off" has to be true of every tab, and the cost is a
+  half-typed note in a tab the user is not looking at.
+  The Settings dialog sends `extensions` only when the user changed one of
+  its boxes (`settingsExtensionsAsOpened`): the lists decide which code runs,
+  and a dialog opened before another tab revoked something must not send its
+  old lists back with an unrelated save.
 - **Accessibility is a maintained property here, not an afterthought.** The
   view switcher is a real `role="tablist"` with roving `tabindex` and
   activation-follows-focus; the filter note is a `role="status"` live region
@@ -380,6 +552,28 @@ The single check point is the design: it started life guarding only
 cross-origin form POST with `Content-Type: text/plain` still parses as JSON on
 the way in. **Do not reintroduce per-route gating** — a new write endpoint must
 be covered the day it is added.
+
+Extension routes (issue #68) keep that property by construction.
+`/api/ext/<name>/…` is dispatched from inside `handleApi()`, on the lines
+right after the gate, and `api.route()` is the only way an extension can add
+a route, so no extension route can exist outside the gate. Do not give
+extensions a way to see `req`/`res`, to add a listener to the server, or to
+register a path outside `/api/ext/<name>/`: each would be a way round it.
+Their page files (`/ext/<name>/client.js`, `client.css`) are static files,
+served like `public/`, with the same security headers.
+
+Extension routes pass one more check, at that same dispatch point:
+`origin.allowsFetchSite()` refuses a request whose `Sec-Fetch-Site` header is
+present and is not `same-origin` or `none`. The gate lets a GET through on its
+`Host` alone, and that is sound for the core because every core GET only
+reads; it says nothing about what an extension's GET handler does, and a page
+on another site can start a GET with an `<img>` (no `Origin` header to
+refuse). The user chose to enforce this for extension routes only, and to
+leave the core gate as it is (2026-12-21). It is not per-route gating: it is
+asked once, for every extension route and every method, at the one place
+those routes are dispatched. A request with no such header passes (the CLI,
+the hooks, the route tests), so do not write a test or a doc that says "an
+extension route cannot be reached from another origin" without that caveat.
 
 `open-folder` keeps an extra restriction on top: the path comes only from a
 stored card record, never from the request body.

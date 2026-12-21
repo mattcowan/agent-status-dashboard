@@ -1011,6 +1011,170 @@ To change the windows, send `"freshMinutes":{"merging":60}` in the same `hibearn
 
 `GET /api/board` also returns `keepAwake`: the watched columns, each with its window in minutes. The list is empty when the server cannot write the busy report.
 
+`GET /api/board` also returns `extensions`: the names of the extensions whose page files the server gives to the page at that moment. See [Extensions](#extensions).
+
+## Extensions
+
+An extension adds a feature that not every user wants. It is a folder in `extensions/`, next to `server.js`. The dashboard does not load the code of an extension until you turn the extension on. With no `extensions/` folder, the dashboard works as before.
+
+This repository does not track `extensions/`. Each extension is its own repository, or a local folder. To use an extension, put its folder in `extensions/`, or clone its repository there.
+
+To use a different folder, set the environment variable `AGENT_STATUS_EXTENSIONS` to an absolute path. Then restart the server.
+
+**An extension is not in a sandbox.** Turn on only code that you trust.
+
+- Its `server.js` runs with the same rights as the dashboard server.
+- Its `client.js` runs in the dashboard page with your rights. It can read all the data that the page can get, security items included. It can make each change that your buttons can make, a move to **Done** and a change of the settings included.
+
+The two permissions in **⚙ Settings** apply to the server code of an extension, and to the API that the server gives it. They do not apply to its `client.js`.
+
+The settings of the extensions are settings too. The `client.js` of an extension that is on can save them. So it can turn on a different extension, and it can give the two permissions to its own server code. "Off until you turn it on" protects you from an extension that is off. It does not limit an extension that is on.
+
+### Turn an extension on or off
+
+1. Open **⚙ Settings**.
+2. Under **Extensions**, tick the extension.
+3. Tick **Let … read security items** only if the server code of the extension must read the security items of the Issues tab. Without this tick, the server code cannot see them, or the cards of the sessions that are linked to them.
+4. Tick **Let … change cards and items by itself** only if the server code of the extension must make changes without your click. The server code of an extension can never move a card to **Done**, or out of **Done**.
+5. Click **Save**. The page loads again.
+
+The two **Let …** boxes show only for an extension that has a `server.js`. All ticks are off for a new extension. When you turn an extension off, the server stops its routes and the requests that it handles at that moment. A request with no answer yet gets status 503, and a stream ends. The page no longer loads its files.
+
+Each other open tab of the dashboard that runs the extension also loads again, at its next update of the board. This removes the page code of the extension from that tab. Text that you typed in that tab and did not save is lost. A tab does not load again when you turn an extension on in a different tab: load that tab again to get the extension.
+
+A settings dialog sends the extension settings only when you changed one of them in that dialog. So a dialog that was open before a change in a different tab does not undo that change when you save a different setting.
+
+If an extension causes an error when it starts, or in one of its routes, the server turns it off. The board continues to work. **⚙ Settings** shows the reason. To try again, turn the extension off, save, and turn it on.
+
+When an extension starts again, the server reads the files of its folder again. A module that the extension loads from outside its folder stays in memory until the server restarts.
+
+Any program on this computer that can send a request to the dashboard can change these settings, as it can change the board.
+
+Programs can read the list through the API. `GET /api/extensions` returns one entry for each folder, with these values:
+
+- `name`, `title`, `description` and `version`.
+- `enabled`: whether the extension is on.
+- `state`: `on`, `off` or `error`. For `error`, `error` gives the reason.
+- `readSecurity` and `write`: the two permissions.
+- `secrets`: for each name, only whether the variable is set.
+
+To change the settings, send `POST /api/settings` with `{"extensions":{"enabled":["<name>"]}}`. The lists `readSecurity` and `write` hold the names with each permission. Send the full list each time. The server removes a name that has no folder. A value that is not a list of names gives status 400.
+
+### The folder
+
+```
+extensions/<name>/extension.json   optional: title, description, version, secrets
+extensions/<name>/server.js        optional: routes and server code
+extensions/<name>/client.js        optional: code for the page
+extensions/<name>/client.css       optional: styles for the page
+```
+
+The folder name is the name of the extension. Use lower-case letters, digits and hyphens. Start with a letter. Use 40 characters or fewer.
+
+A folder must have `server.js`, `client.js`, or both. The page can load only `client.js` and `client.css`. No URL gives a different file of the folder.
+
+`extension.json` can have these keys:
+
+| Key | Value |
+|---|---|
+| `title` | The name that **⚙ Settings** shows. |
+| `description` | One or two sentences about the extension. |
+| `version` | The version of the extension. |
+| `secrets` | A list of environment variable names that the server code reads, in upper case. At most 10. |
+
+### The server API
+
+`server.js` exports `activate(api)`. The server calls it one time when the extension starts. `activate` can return an object with a `dispose()` function. The server calls `dispose()` when the extension stops. `dispose()` can be async. If it throws or its promise rejects, the server writes the error to its log, and the extension stays off.
+
+```js
+module.exports.activate = function (api) {
+  api.route('GET', '/count', (ctx) => {
+    ctx.json(200, { cards: api.read.cards().length });
+  });
+};
+```
+
+| Call | Result |
+|---|---|
+| `api.route(method, path, handler)` | Adds a route at `/api/ext/<name><path>`. A `:word` in the path matches one segment. The methods are `GET`, `POST`, `PUT` and `DELETE`. |
+| `api.read.cards()` | The cards on the board, newest activity first. |
+| `api.read.archive()` | The archived cards. |
+| `api.read.card(id)` | One card from the board or the archive, or `null`. |
+| `api.read.columns()` | The columns, in board order. |
+| `api.read.projects()` | One row for each project folder. |
+| `api.read.issues()` | The items of the Issues tab. |
+| `api.read.issue(id)` | One item, or `null`. |
+| `api.read.issueNotes(id)` | The linked sessions of one item, with their card text. |
+| `api.read.issueMeta()` | The status, severity and bounty tables. |
+| `api.read.settings()` | All the server settings. The permissions of each extension are included. |
+| `api.read.canReadSecurity()` | `true` if the extension has the permission to read security items. |
+| `api.write.allowed()` | `true` if the extension has the permission to change cards and items by itself. |
+| `api.write.moveCard(id, column)` | Moves a card to a column. It refuses a move to **Done**, and a move of a card that is in **Done**. |
+| `api.write.setCardNote(id, text)` | Sets the personal note of a card. |
+| `api.write.updateIssue(id, patch)` | Changes an item, as `POST /api/issues/:id` does. |
+| `api.write.linkIssue(id, link)` | Links a session to an item. |
+| `api.secret(name)` | The value of an environment variable that `extension.json` lists. An empty string if it is not set. |
+| `api.data.file(key)` | One JSON file of the extension: `read(fallback)`, `write(value)`, `remove()` and `exists()`. |
+| `api.data.keys()` | The keys of the data files that exist. |
+| `api.log(text)` | Writes one line to the server log. |
+
+These rules apply:
+
+- **Routes.** Each route is behind the same checks as the routes of the dashboard, and one more. A request that changes data (`POST`, `DELETE`) from a different origin gets status 403, as for the routes of the dashboard. A `GET` route of the dashboard answers a request from a different origin, because it only reads and the browser does not let the other origin read the answer. A route of an extension does not: if the browser marks a request as from a different site (the `Sec-Fetch-Site` header), the server answers 403 for each method. A page of a different web server on this computer is also refused, because a different port is a different origin. A request with no such header gets through. A program that is not a browser sends none, and a very old browser sends none. So write a `GET` handler that only reads. The handler never gets the request or the response objects.
+- **Reads.** Each read returns a copy. A change to the copy does not change the board. Without the permission to read security items, the reads leave out the security items. They also leave out the card of each session that is linked to a security item, because that card can hold the details.
+- **Writes.** Without the permission to change cards and items, each write returns `{ error, status }` with status 403. Each write uses the same checks as the route of the dashboard that makes the same change. The history of an item shows `ext:<name>`. The API has no call that archives a card, ends a session, or deletes something.
+- **Secrets.** The value goes only to the server code of the extension. The page gets the name and whether the value is set. `api.log` removes each value from the line, also a short one.
+- **Data.** An extension has no access to `data/board.json` or `data/issues.json`. Its own files are `data/ext-<name>.json` and `data/ext-<name>.<key>.json`. A key has lower-case letters, digits and hyphens.
+
+A handler gets one object, `ctx`:
+
+| Member | Use |
+|---|---|
+| `ctx.params`, `ctx.query` | The `:word` values of the path, and the query string. |
+| `ctx.body()` | A promise for the JSON body. It is always an object. The limit is 1 MB. Each call returns the same promise. |
+| `ctx.json(status, value)` | Sends one JSON answer. |
+| `ctx.stream()` | Starts a stream of server-sent events. Call `send(event, data)` for each event, and then `end()`. `send` returns `false` when the connection is closed: stop then. |
+| `ctx.signal` | An `AbortSignal`. It aborts when the browser closes the connection before the answer is complete, and when the extension stops. |
+
+If a handler throws, or its promise rejects, the server turns the extension off. Catch the errors that you expect, and send an answer with an error status.
+
+### The page API
+
+`client.js` calls `Dashboard.extend` with the name of the extension:
+
+```js
+Dashboard.extend('<name>', (api) => {
+  api.cardBadge(({ card }) => (card.column === 'needs_input'
+    ? api.el('span', { class: 'badge', text: 'waiting' }, [])
+    : null));
+});
+```
+
+| Call | Result |
+|---|---|
+| `api.el(tag, attrs, children)` | Makes an element. Use `text` for text. |
+| `api.request(method, path, body)` | Calls a route of the extension. Returns `{ status, ok, json }`. |
+| `api.stream(path, body, onEvent, signal)` | Sends a `POST` to a route of the extension, and reads its server-sent events. |
+| `api.dashboard(method, path, body)` | Calls a route of the dashboard, with the rights of the user. Use it only for a change that the user asks for with a click. |
+| `api.state()` | The cards, columns and items that the page has now, security items included. Do not change them. |
+| `api.refresh()` | Gets the board again. |
+| `api.redraw()` | Draws the board and the Issues list again from the data that the page has. |
+| `api.showCard(id)` | Goes to a card on the board or in the archive, and puts focus on it. Returns a promise for `{ shown: true, where }`, or for `{ shown: false, why }` when the page does not show that card. If a side panel covers the card, the page closes the panel. |
+| `api.addTab({ id, label, render, onShow })` | Adds a tab. `render(panel)` runs one time. `onShow()` runs each time the tab opens. Returns `{ panel, setCount(n), show() }`. |
+| `api.addPanel({ id, label, title, render, onOpen, onClose })` | Adds a panel at the right side, with a button in the top bar. `render(body)` runs one time. Returns `{ body, open(), close(), isOpen() }`. |
+| `api.cardBadge(fn)` | `fn({ card, archived })` returns an element for the badge row of a card, or nothing. |
+| `api.issueSection(fn)` | `fn({ issue })` returns an element for an open item, or nothing. |
+| `api.onRefresh(fn)` | `fn()` runs after each refresh of the board. |
+| `api.settingsSection({ title, render, save })` | Adds a group to **⚙ Settings**. `render(box)` runs each time the dialog opens. `save()` runs on **Save**. It returns nothing, or a sentence that says why the save failed. The page does not call `save()` for an extension that the user turns off in the same save. |
+
+These rules apply:
+
+- The page draws the board again every few seconds, and the function of `cardBadge` runs each time for each card. The function of `issueSection` runs each time the page draws the Issues list. Make these functions fast. Do not wait for a request in them.
+- A tab and a panel keep their content. The page does not draw them again.
+- The page allows only scripts from the dashboard itself. Do not use inline script, an `onclick` attribute, or a file from a different site.
+- A panel stays open while you use the board. **Esc** in the panel closes it. On a window of 900 pixels or narrower, the panel covers the page, and you cannot use the page until you close the panel.
+- `onOpen` and `onClose` get `{ byUser }`. The value is `false` when the page opens the panel again after a reload. Put focus in the panel only when the value is `true`.
+
 ## Platform support
 
 Developed on **Windows 11**; the core board (hooks, CLI, columns, SSE, plans,
@@ -1051,13 +1215,15 @@ lib/project-meta.js  checks for the edit dialog (name, links, keywords, note)
 lib/pending-ends.js  SessionEnd markers written when the server cannot take the end
 lib/hibearnate.js    the busy report for Hibearnate (Windows only)
 lib/issues.js        the Issues tab: field checks and data/issues.json
+lib/extensions.js    finds, starts and stops extensions, and gives each its API
 lib/log-rotate.js    rotates data/server.log when the CLI starts the server
 bin/status.js        the one CLI (hooks + Claude subcommands + ensure-server)
 public/              index.html, app.js, styles.css  (self-contained UI)
 examples/            hook config, CLAUDE.md block, /post-status command (setup)
+extensions/          one folder for each extension  (not in this repository)
 data/                board.json, archive.json, settings.json, usage.json,
                      projects.json, issues.json, skip-prompts.json, skipped-sessions/,
-                     pending-ends/,
+                     pending-ends/, ext-<name>.json (the files of extensions),
                      server.port/pid/log, server.log.1  (runtime, gitignored)
 ```
 
@@ -1103,6 +1269,10 @@ larger than 1 MB. The next start rotates it.
 - Loopback only (`127.0.0.1`) — not exposed to your network.
 - The board updates live via SSE (with polling as fallback); drag cards between
   columns or use the buttons.
+- When the columns do not fit in the window, the board scrolls sideways. A
+  scrollbar for the board then stays at the bottom of the window, also when
+  the bottom of the board is far down the page. An open side panel takes
+  room from the board, so the columns can stop fitting when you open one.
 - "Done" is hidden by default (toggle **Show done**); **Dump done → archive**
   moves all done cards into the Archive view for long-term keeping. It sweeps
   the **whole store** — every done card, in every project — whatever the board

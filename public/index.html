@@ -166,6 +166,13 @@
     <div id="boardView" class="board" role="tabpanel" aria-labelledby="tabBoard" tabindex="0">
       <!-- columns injected by app.js -->
     </div>
+    <!-- The board's sideways scrollbar, kept at the bottom of the window
+         (syncBoardScroll() in app.js). The board's own scrollbar is at the
+         bottom of the board, which can be many screens down. Not a control of
+         its own: aria-hidden, and tabindex -1 so that a browser that makes
+         scroll boxes focusable does not add a second tab stop for a scroll the
+         board (tabindex 0, arrow keys) already offers. -->
+    <div id="boardScroll" class="board-scroll hidden" aria-hidden="true" tabindex="-1"><div></div></div>
 
     <section id="projectsSection" class="projects-view hidden" role="tabpanel" aria-labelledby="tabProjects" tabindex="0">
       <div class="projects-head">
@@ -567,6 +574,19 @@
         </div>
       </fieldset>
 
+      <!-- Extensions (issue #68). One row per folder under extensions/, built
+           by openSettings() from a fresh GET /api/extensions, never by
+           render(), so a board refresh cannot rebuild a row under a user who
+           is ticking it. Nothing in a folder runs until its box is ticked.
+           Below the rows, each running extension that has settings of its own
+           gets a group that the extension draws (settingExtensionSections). -->
+      <fieldset class="st-group" id="settingExtensions" aria-describedby="settingExtensionsHint">
+        <legend>Extensions</legend>
+        <div class="st-extensions" id="settingExtensionList"></div>
+        <p class="pe-hint" id="settingExtensionsHint"></p>
+      </fieldset>
+      <div id="settingExtensionSections"></div>
+
       <!-- Same alert region as the project editor's: a failed save must be
            heard while focus stays on Save. -->
       <p class="pe-error" id="settingsError" role="alert"></p>
@@ -578,6 +598,14 @@
     </form>
   </dialog>
 
+  <!-- Side panels that extensions add (issue #68). Outside <main> and outside
+       #boardView, so the board's rebuild on every poll never touches a panel
+       that is open. Empty, and takes no room, until an extension adds one. -->
+  <div id="sidePanels"></div>
+
+  <!-- Extension scripts are added after this one by app.js, as
+       <script src="/ext/<name>/client.js">: same-origin files, so the page
+       policy (script-src 'self') needs no change. Never inline. -->
   <script src="/app.js"></script>
 </body>
 </html>
