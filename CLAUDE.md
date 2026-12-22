@@ -445,7 +445,10 @@ npm test                           # node --test over test/
   failed write of `archive.json` left behind is dropped and not merged again.
   With no session id, `bin/status.js` makes the id from the WHOLE folder path
   (`folderSessionId()`). An id that two folders can share lets a command in one
-  project bring back and overwrite the card of another.
+  project bring back and overwrite the card of another. Pairs from the time
+  when they did share one are not merged: `_giveOwnId()` moves the archived
+  card to its own id. A merged description may pass `MAX_BODY` once, because
+  the user's decision is that the merge loses no text.
 - Columns: `DEFAULT_COLUMNS` are reconciled into an existing board on every
   boot, so label/colour changes propagate — but the user's custom columns and
   their chosen order are left alone. `done` stays pinned last.

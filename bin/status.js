@@ -39,14 +39,13 @@
 //   url                  print the dashboard URL
 //   whoami               print the session id the CLI would resolve for this cwd
 
-const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
 const config = require('../lib/config');
-const { normalizePath } = require('../lib/store');
+const { normalizePath, folderSessionId } = require('../lib/store');
 const transcript = require('../lib/transcript');
 const skipPrompts = require('../lib/skip-prompts');
 const pendingEnds = require('../lib/pending-ends');
@@ -175,16 +174,6 @@ async function resolveSession(args) {
   const r = await request('GET', '/api/resolve?project=' + encodeURIComponent(process.cwd()));
   if (r.json && r.json.card) return r.json.card.id;
   return null;
-}
-
-// The id of the card for a folder, for a command that has no session id. The
-// whole path goes into it. This was the first eight bytes of the path, so
-// every folder under C:\Users had one id between them, and a command in one
-// project wrote over the card of another: at first only a card on the board,
-// and since an archived card comes back to its session (issue #74), one in the
-// archive too.
-function folderSessionId(folder) {
-  return 'cwd-' + crypto.createHash('sha256').update(normalizePath(folder)).digest('hex').slice(0, 16);
 }
 
 // Like resolveSession, but if no card exists yet (e.g. a session that started

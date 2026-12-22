@@ -20,7 +20,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 
-const { Store, LIMITS } = require('../lib/store');
+const { Store, LIMITS, folderSessionId } = require('../lib/store');
 const issues = require('../lib/issues');
 const settingsLib = require('../lib/settings');
 const { createServer } = require('../server');
@@ -247,6 +247,49 @@ test('a copy left in the archive by a failed write does not undo a later edit', 
     s.mergeDoubledCards();
     assert.strictEqual(s.getCard('s1').userNote, 'ask Sam', name + ': a later archive entry is merged');
   }
+});
+
+test('two folders that shared an id keep a card each', () => {
+  // With no session id, the command made the id from the first eight bytes of
+  // the folder path, so these two are cards of different projects.
+  const id = 'cwd-433a5c5573657273';
+  const other = 'C:\\Users\\sam\\beta';
+  const s = fixture();
+  s.board.cards[id] = card({ id: id, headline: 'Beta work', body: 'Beta text.', userNote: '', project: other, projectLabel: 'beta' });
+  s.archive.cards[id] = card({ id: id, project: 'C:\\Users\\sam\\alpha', column: 'done', archivedAt: '2026-10-02T00:00:00.000Z', archivedFrom: 'done' });
+  const [onBoard, archived] = [s.board.cards[id], s.archive.cards[id]].map((c) => JSON.parse(JSON.stringify(c)));
+  assert.strictEqual(s.mergeDoubledCards(), 1);
+
+  assert.deepStrictEqual(s.getCard(id), onBoard, 'the card on the board is as it was');
+  assert.deepStrictEqual(s.listCards().length, 1);
+  const left = s.listArchive();
+  assert.strictEqual(left.length, 1, 'the other one is still archived');
+  assert.notStrictEqual(left[0].id, id);
+  assert.strictEqual(s.archive.cards[left[0].id], left[0], 'under its new id');
+  assert.deepStrictEqual(Object.assign({}, left[0], { id: id }), archived, 'and only the id changed');
+  // The id the command now makes for that folder, so the card comes back to it.
+  assert.strictEqual(left[0].id, folderSessionId('c:/users/sam/alpha/'));
+  assert.strictEqual(s.mergeDoubledCards(), 0, 'nothing is left to repair');
+
+  // That id is in use already: a card is never written over.
+  const taken = left[0].id;
+  s.archive.cards[id] = Object.assign({}, archived, { body: 'An older one.' });
+  s.mergeDoubledCards();
+  assert.strictEqual(s.archive.cards[taken].body, 'Found the cause.');
+  assert.deepStrictEqual(s.listArchive().map((c) => c.body).sort(), ['An older one.', 'Found the cause.']);
+
+  // One folder, written in two ways, is one card.
+  s.archive.cards[id] = card({ id: id, project: 'c:/Users/sam/BETA', body: 'Older beta text.', archivedAt: '2026-10-02T00:00:00.000Z' });
+  s.mergeDoubledCards();
+  onlyOnBoard(s, id);
+  assert.match(s.getCard(id).body, /Older beta text\./);
+
+  // A real session can change its folder, and stays one session.
+  s.board.cards.s1 = card({ project: other, body: 'New body.' });
+  s.archive.cards.s1 = card({ archivedAt: '2026-10-02T00:00:00.000Z' });
+  s.mergeDoubledCards();
+  onlyOnBoard(s, 's1');
+  assert.match(s.getCard('s1').body, /Found the cause\./);
 });
 
 test('the merge keeps the spaces and empty lines at the ends of a description', () => {

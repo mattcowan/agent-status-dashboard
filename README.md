@@ -1250,6 +1250,9 @@ data/                board.json, archive.json, settings.json, usage.json,
   that were in the archive. The dashboard does not change it or delete it. If
   you delete an archived card, its text stays in the copy. Delete the copy when
   you do not need it.
+- In an older version, a command with no session id could give the cards of two
+  folders the same id. The server does not join such cards. The archived card
+  stays in the archive with a new id.
 - Writes are atomic (temp file + rename) and debounced, and a corrupt file is
   backed up rather than lost.
 
@@ -1274,6 +1277,9 @@ these limits:
   "where it left off" value must be text.
 - A card from an older board file loads with all of its fields. Its history
   and its list of edited files become shorter at the next change of that list.
+- When the server makes one card of two, it does not cut the text. The
+  description can then be longer than the limit until the next note or the next
+  change of the description.
 - Each hook reads the transcript one time, from the end. It stops when it has
   the data that it needs. Thus a hook usually reads only the last part of a
   long transcript.
