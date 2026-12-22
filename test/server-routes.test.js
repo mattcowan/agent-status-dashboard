@@ -467,6 +467,35 @@ test('a role on an update links the calling session; without a session it is ref
   assert.match(none.json.error, /role needs a session/);
 });
 
+test('the issue list sends the board columns, and a move is a status change like any other', async () => {
+  // Issue #75. The page keeps no copy of the column table, so it has to be in
+  // the payload; and a move uses the existing route, so it is behind the write
+  // gate and in the history with no code of its own.
+  await request('POST', '/api/issues', { body: { id: 'board-item', kind: 'bug', title: 'Board item' } });
+  const list = await request('GET', '/api/issues');
+  assert.ok(Array.isArray(list.json.columns) && list.json.columns.length, 'the table is in the payload');
+  assert.deepStrictEqual(list.json.columns, issues.COLUMNS);
+
+  const move = await request('POST', '/api/issues/board-item', { body: { status: 'drafted', by: 'dashboard' } });
+  assert.strictEqual(move.status, 200, move.text);
+  assert.strictEqual(move.json.unchanged, false);
+  assert.strictEqual(move.json.issue.history.length, 2, 'one line for the add, one for the move');
+  assert.strictEqual(move.json.issue.history[1].by, 'dashboard');
+
+  const again = await request('POST', '/api/issues/board-item', { body: { status: 'drafted', by: 'dashboard' } });
+  assert.strictEqual(again.json.unchanged, true);
+  assert.strictEqual(again.json.issue.history.length, 2);
+
+  const refused = await request('POST', '/api/issues/board-item', { body: { status: 'fixed', by: 'dashboard' } });
+  assert.strictEqual(refused.status, 400, 'a bug has no Fixed status');
+  const cross = await request('POST', '/api/issues/board-item', {
+    headers: { origin: 'http://evil.example' }, body: { status: 'filed', by: 'dashboard' },
+  });
+  assert.strictEqual(cross.status, 403);
+  const after = await request('GET', '/api/issues/board-item');
+  assert.strictEqual(after.json.issue.status, 'drafted');
+});
+
 test('the usage stand-in is what the routes called', () => {
   // Proves the routes above ran against the stub, so no test reached the
   // real usage endpoint.

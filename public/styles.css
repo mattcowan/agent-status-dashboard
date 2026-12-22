@@ -1324,6 +1324,84 @@ button.danger-ghost { color: var(--danger-text); }
 .issues-head .control { max-width: 100%; min-width: 0; }
 .issues-head select { max-width: 100%; min-width: 0; }
 
+/* ---------- the items as a board (issue #75) ---------- */
+
+/* List | Board. The pressed one has a border that the other does not, so the
+   state is not in the color alone. */
+.layout-switch { display: inline-flex; gap: 2px; padding: 2px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; }
+.layout-switch button { border-color: transparent; background: transparent; color: var(--muted); }
+.layout-switch button:hover { color: var(--text); }
+.layout-switch button[aria-pressed="true"] { border-color: var(--accent-plain); background: var(--panel); color: var(--text); font-weight: 600; }
+.layout-switch button:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 1px; }
+@media (forced-colors: active) {
+  /* Forced colors paint the transparent border too, and both looked pressed. */
+  .layout-switch button[aria-pressed="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+}
+
+/* The session board's .board and .column, inside a tab that has its own
+   padding. 280px, not its 300: the six columns of the Open filter then fit a
+   1920px window with no sideways scroll.
+
+   position: relative, because the visually hidden words in the Move labels are
+   position: absolute: with no positioned ancestor inside the scroll box they
+   were laid out against the page, and the ones in the columns off to the right
+   gave the whole page a sideways scrollbar. */
+.issue-board { position: relative; padding: 0 0 12px; }
+.issue-board .column, .issue-board.fill .column { flex: 1 1 280px; min-width: 280px; }
+.issue-board .col-head h3 { font: inherit; margin: 0; }
+.issue-board:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: -2px; }
+/* Focused when the card that had focus leaves the board. */
+.issue-column:focus { outline: none; }
+.issue-column:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: -2px; }
+/* A column with no status for the dragged card's kind. Dotted against the
+   dashed line of a column that takes it: the shape says it too. */
+.column.dragrefuse { outline: 3px dotted var(--danger-text); outline-offset: -3px; }
+
+/* The card is the wrapper, so its frame goes around the item AND the Move
+   control; the item inside gives up the frame it has in the list. */
+.issue-card {
+  min-width: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--working);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.issue-card.issue-security { border-left-color: var(--danger-text); }
+.issue-card.issue-bug { border-left-color: var(--flag-text); }
+/* No fade for a done item here: the column says it, and at .78 the badge text
+   falls under 4.5:1. */
+.issue-card > .issue, .issue-card > .issue.is-done { background: none; border: 0; box-shadow: none; opacity: 1; }
+.issue-card > .issue > summary { cursor: grab; }
+.issue-card > .issue > summary:active { cursor: grabbing; }
+.issue-card .issue-title { flex-basis: 100%; }
+/* The list's two columns of fields need more than a card's width. */
+.issue-card .issue-fields { grid-template-columns: 1fr; gap: 2px; }
+.issue-card .issue-fields dd { margin-bottom: 6px; }
+.issue-card .issue-status-form select { max-width: 100%; min-width: 0; }
+.issue-move { display: flex; align-items: center; gap: 7px; padding: 8px 10px 8px 14px; border-top: 1px solid var(--border); }
+.issue-move label { flex: none; font-size: 12px; color: var(--muted); }
+.issue-move select { flex: 1 1 auto; min-width: 0; padding: 4px 6px; font-size: 12px; }
+
+/* Bottom left: a side panel is on the right. Above the board's scrollbar, and
+   it takes no clicks, so it never covers a control. */
+.issue-toast {
+  position: fixed; left: 20px; bottom: 28px; z-index: 20;
+  max-width: min(520px, calc(100vw - 40px));
+  margin: 0; padding: 10px 14px;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--accent-plain); border-radius: 8px; box-shadow: var(--shadow);
+  font-size: 13px; overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+@media (max-width: 720px) {
+  /* The columns stack (the .board rule at the end of this file). Stacked,
+     280px is a height and a minimum width a 320px window does not have. */
+  .issue-board .column, .issue-board.fill .column { flex: 0 0 auto; width: 100%; min-width: 0; min-height: 0; }
+  .issue-board .col-body { padding: 8px; }
+}
+
 @media (max-width: 720px) {
   .issue-fields { grid-template-columns: 1fr; }
   .issue-fields dd { margin-bottom: 6px; }

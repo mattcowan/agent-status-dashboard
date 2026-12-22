@@ -218,6 +218,12 @@
     <section id="issuesSection" class="issues-view hidden" role="tabpanel" aria-labelledby="tabIssues" tabindex="0">
       <div class="projects-head issues-head">
         <h2>Bugs, upstream bugs and security reports</h2>
+        <!-- Issue #75: the same items as rows or as columns. Two buttons with
+             aria-pressed; the choice is remembered. -->
+        <span class="layout-switch" role="group" aria-label="Show the items as">
+          <button type="button" class="small" id="issueLayoutList" aria-pressed="true">List</button>
+          <button type="button" class="small" id="issueLayoutBoard" aria-pressed="false">Board</button>
+        </span>
         <span class="control">
           <label for="issueKind">Kind</label>
           <select id="issueKind">
@@ -290,6 +296,13 @@
         <button type="button" class="small" id="issueSessionClear">Show all items</button>
       </div>
       <div class="issue-list" id="issueList"></div>
+      <!-- The board layout's sideways scrollbar: #boardScroll above says why a
+           second element, and why it is hidden from the keyboard. -->
+      <div id="issueScroll" class="board-scroll hidden" aria-hidden="true" tabindex="-1"><div></div></div>
+      <!-- A copy of #issueNote for the eye, shown while the note is scrolled
+           out of the window (issueToast() in app.js). The note is the one that
+           is announced, so this one is hidden from screen readers. -->
+      <p id="issueToast" class="issue-toast hidden" aria-hidden="true"></p>
     </section>
   </main>
 

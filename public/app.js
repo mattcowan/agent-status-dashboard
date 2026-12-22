@@ -53,8 +53,9 @@ const state = {
   // board's; the search box does not, for the reason projectQuery gives.
   issues: [],              // last /api/issues payload
   // The status, severity and bounty tables the server sends with it.
-  issueMeta: { statuses: {}, done: [], severities: [], bounty: [] },
+  issueMeta: { statuses: {}, columns: [], done: [], severities: [], bounty: [] },
   issuesLoaded: false,
+  issueLayout: 'list',     // 'list' | 'board' — how the tab draws the items (issue #75, persisted)
   issueKind: '',           // '' | 'bug' | 'upstream' | 'security' (persisted)
   issueStatus: 'open',     // 'open' | '' | a status key (persisted)
   issueProject: '',        // '' | a repo or slug the items carry (persisted)
@@ -172,6 +173,7 @@ function loadPrefs() {
     state.issueBounty = ['eligible', 'maybe', 'ineligible', 'none'].includes(p.issueBounty) ? p.issueBounty : '';
     state.issueCve = ['eligible', 'hunt', 'unmarked'].includes(p.issueCve) ? p.issueCve : '';
     state.issueSort = ['updated', 'severity', 'bounty'].includes(p.issueSort) ? p.issueSort : 'updated';
+    state.issueLayout = ['list', 'board'].includes(p.issueLayout) ? p.issueLayout : 'list';
     // Built from the items, like the status keys: shape only here, and
     // renderIssueProjectFilter() drops a project no item carries any more.
     state.issueProject = typeof p.issueProject === 'string' && /^[A-Za-z0-9@._\/-]{0,140}$/.test(p.issueProject) ? p.issueProject : '';
@@ -193,7 +195,7 @@ function savePrefs() {
     const expanded = state.cards.length
       ? Array.from(state.expanded).filter((id) => onBoard.has(id))
       : Array.from(state.expanded);
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ fillWidth: state.fillWidth, showDone: state.showDone, notify: state.notify, life: state.life, cmd: state.cmd, boardSort: state.boardSort, boardSortDir: state.boardSortDir, projectSort: state.projectSort, projectSortDir: state.projectSortDir, view: ext.wantedView || state.view, issueKind: state.issueKind, issueStatus: state.issueStatus, issueProject: state.issueProject, issueBounty: state.issueBounty, issueCve: state.issueCve, issueSort: state.issueSort, expanded,
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ fillWidth: state.fillWidth, showDone: state.showDone, notify: state.notify, life: state.life, cmd: state.cmd, boardSort: state.boardSort, boardSortDir: state.boardSortDir, projectSort: state.projectSort, projectSortDir: state.projectSortDir, view: ext.wantedView || state.view, issueKind: state.issueKind, issueStatus: state.issueStatus, issueProject: state.issueProject, issueBounty: state.issueBounty, issueCve: state.issueCve, issueSort: state.issueSort, issueLayout: state.issueLayout, expanded,
       // The open side panel (issue #68). While a remembered panel is still
       // waiting for its extension to load, keep remembering it: setView()
       // saves at boot, before any extension script has run.
@@ -1482,6 +1484,18 @@ const issueStatusSaving = new Map();
 let issuesRequestSeq = 0;
 let issuesAppliedSeq = 0;
 const issueStatusSaveEnds = new Map();
+// The board (issue #75). A column picked in a card's Move control but not
+// moved to yet, by item id: the same reason as issueStatusDrafts. Leaving the
+// select runs a rebuild that waited for it, and without this the choice was
+// back on the current column by the time focus reached the Move button.
+const issueMoveDrafts = new Map();
+// The card being dragged ({ item, node }), and the time until which a pointer
+// press inside the list counts as going on. renderIssues() waits for both.
+let issueDrag = null;
+let issuePressUntil = 0;
+// The item a Move or a Save status just changed, while the rebuild that shows
+// it is awaited: focusOnIssueBoard() scrolls to it, and to nothing else.
+let issueFollow = '';
 
 function issueStatusLabel(kind, key) {
   const list = (state.issueMeta.statuses && state.issueMeta.statuses[kind]) || [];
@@ -1531,6 +1545,31 @@ function issueSay(text) {
   // Emptied first so the same sentence twice is announced twice.
   n.textContent = '';
   setTimeout(() => { n.textContent = text; }, 30);
+  if (state.issueLayout === 'board') issueToast(n, text);
+}
+
+// The board is taller than the list, and a card is dropped wherever its column
+// is on the screen, so the note at the top of the tab is often scrolled away
+// when a move is refused: the reason was then given to a screen reader only.
+// This shows the same words at the bottom of the window for a few seconds, and
+// only when the note itself is not on the screen. It is a second copy for the
+// eye (aria-hidden in index.html); the note is the one that is announced, and
+// it keeps the words after this is gone.
+let issueToastTimer = 0;
+function issueToast(note, text) {
+  const box = document.getElementById('issueToast');
+  if (!box) return;
+  clearTimeout(issueToastTimer);
+  // The note is the last thing in the head, and it is empty right now, so the
+  // end of the head says where it will be. The header is sticky and covers
+  // what is behind it, but only for the first window of a long page: after
+  // that it scrolls away too, and its bottom is above the window.
+  const end = note.parentElement.getBoundingClientRect().bottom;
+  const top = Math.max(0, document.querySelector('header.topbar').getBoundingClientRect().bottom);
+  const seen = end > top + 20 && end <= window.innerHeight;
+  box.textContent = seen ? '' : text;
+  box.classList.toggle('hidden', seen);
+  if (!seen) issueToastTimer = setTimeout(() => box.classList.add('hidden'), 8000);
 }
 
 async function refreshIssues() {
@@ -1544,21 +1583,27 @@ async function refreshIssues() {
   if (seq <= issuesAppliedSeq) return;
   issuesAppliedSeq = seq;
   state.issues = Array.isArray(r.json.issues) ? r.json.issues : [];
-  // Drop unsaved status choices for items that are gone (deleted in another
-  // tab or by the CLI) or that now match the server status. A draft equal to
-  // the server status stays while a save for that item is in flight, and when
-  // this response was requested before the item's last save ended.
-  const byId = new Map(state.issues.map((x) => [x.id, x]));
-  for (const [id, v] of issueStatusDrafts) {
-    const it = byId.get(id);
-    const stale = seq <= (issueStatusSaveEnds.get(id) || 0);
-    if (!it || (it.status === v && !issueStatusSaving.has(id) && !stale)) issueStatusDrafts.delete(id);
-  }
   state.issueMeta = {
     statuses: r.json.statuses || {}, done: r.json.done || [],
+    columns: Array.isArray(r.json.columns) ? r.json.columns : [],
     severities: Array.isArray(r.json.severities) ? r.json.severities : [],
     bounty: Array.isArray(r.json.bounty) ? r.json.bounty : [],
   };
+  // Drop unsaved choices for items that are gone (deleted in another tab or by
+  // the CLI) or that now match the server: a status that is the item's status,
+  // a column that is the item's column. A choice equal to the server's stays
+  // while a save for that item is in flight, and when this response was
+  // requested before the item's last save ended.
+  const byId = new Map(state.issues.map((x) => [x.id, x]));
+  const settle = (drafts, valueOf) => {
+    for (const [id, v] of drafts) {
+      const it = byId.get(id);
+      const stale = seq <= (issueStatusSaveEnds.get(id) || 0);
+      if (!it || (valueOf(it) === v && !issueStatusSaving.has(id) && !stale)) drafts.delete(id);
+    }
+  };
+  settle(issueStatusDrafts, (it) => it.status);
+  settle(issueMoveDrafts, (it) => (issueColumnOf(it) || {}).key);
   state.issuesLoaded = true;
   renderIssueStatusFilter();
   renderIssueProjectFilter();
@@ -1654,6 +1699,10 @@ function setIssuesSub(text) {
 // hand. A skipped rebuild runs when focus leaves that control (the focusout
 // listener in wireIssues). Focus is put back by data-focus-key afterwards,
 // because every node is new.
+//
+// The list and the board (issue #75) are two ways to draw the same items into
+// the same element, through this one function, so every guard here holds for
+// both. Do not give the board a render of its own.
 function renderIssues(force) {
   const listEl = document.getElementById('issueList');
   if (!listEl) return;
@@ -1663,26 +1712,46 @@ function renderIssues(force) {
   syncIssueSessionBar(shown.length);
   // The minute is in the signature so "updated 5m ago" does not freeze while
   // nothing else changes. A once-a-minute rebuild keeps open items open and
-  // focus where it was, and is still skipped under a control in use.
-  const sig = Math.floor(Date.now() / 60000) + JSON.stringify(shown);
+  // focus where it was, and is still skipped under a control in use. The
+  // layout and the columns are in it because they can change while the items
+  // shown do not (Any status to Open, with nothing done).
+  const board = state.issueLayout === 'board';
+  const columns = board ? issueShownColumns() : [];
+  const sig = Math.floor(Date.now() / 60000) + state.issueLayout + columns.map((c) => c.key).join() + JSON.stringify(shown);
   if (!force && sig === issuesSig) return;
+  // Not while a card is dragged (the source node would go, and the columns
+  // would shift under the pointer), and not between the press and the release
+  // of a click: leaving a select starts the rebuild that waited for it, and
+  // when it was the press on Move or Save status that left the select, the
+  // button was replaced before the release and the browser sent no click. A
+  // forced draw waits too, and is remembered by an empty signature.
+  if ((issueDrag && issueDrag.node.isConnected) || Date.now() < issuePressUntil) {
+    issuesPending = true;
+    if (force) issuesSig = '';
+    return;
+  }
   const active = document.activeElement;
   const inList = active && listEl.contains(active);
   if (!force && inList && /^(SELECT|INPUT|TEXTAREA)$/.test(active.tagName)) { issuesPending = true; return; }
   issuesSig = sig;
   issuesPending = false;
   const focusKey = inList && active.dataset ? active.dataset.focusKey : null;
+  const fromColumn = focusKey ? active.closest('.issue-column') : null;
   // The open item is kept by state.openIssues; the sections inside it (starter
   // prompt, draft text, history) are kept here, by their summary's focus key.
   const openParts = new Set(Array.from(listEl.querySelectorAll('details.issue details[open] > summary[data-focus-key]'))
     .map((s) => s.dataset.focusKey));
   listEl.innerHTML = '';
+  dressIssueList(listEl);
   if (!shown.length) {
     listEl.appendChild(el('p', { class: 'col-empty', text: total
       ? 'No item matches these filters.'
       : 'Nothing is tracked yet. A session adds an item with status.js issue add.' }, []));
+  } else if (board) {
+    drawIssueBoard(listEl, shown, columns);
+  } else {
+    shown.forEach((i) => listEl.appendChild(issueNode(i)));
   }
-  shown.forEach((i) => listEl.appendChild(issueNode(i)));
   if (openParts.size) {
     listEl.querySelectorAll('details.issue details > summary[data-focus-key]').forEach((s) => {
       if (openParts.has(s.dataset.focusKey)) s.parentElement.open = true;
@@ -1690,9 +1759,12 @@ function renderIssues(force) {
   }
   if (focusKey) {
     const n = Array.from(listEl.querySelectorAll('[data-focus-key]')).find((x) => x.dataset.focusKey === focusKey);
-    if (n) n.focus();
+    if (board) focusOnIssueBoard(listEl, n, focusKey, fromColumn && fromColumn.dataset.col);
+    else if (n) n.focus();
     else document.getElementById('issuesSection').focus();
   }
+  // The columns were rebuilt, and their number may have changed.
+  syncBoardScroll();
 }
 
 // Text with its line breaks kept and its http(s) URLs made into links. Built
@@ -1827,6 +1899,24 @@ function issueActions(i) {
   return el('div', { class: 'issue-actions' }, out);
 }
 
+// Send one status, with the counts that protect an unsaved choice while the
+// request runs (see issueStatusSaving). The Save status button and a move on
+// the board both send through here, so a refresh that lands during either one
+// is told the same thing. Answers what api() answers, or null when no answer
+// came: the status may or may not have changed.
+async function postIssueStatus(id, value) {
+  issueStatusSaving.set(id, (issueStatusSaving.get(id) || 0) + 1);
+  try {
+    return await api('POST', '/api/issues/' + encodeURIComponent(id), { status: value, by: 'dashboard' });
+  } catch (_) {
+    return null;
+  } finally {
+    const left = (issueStatusSaving.get(id) || 1) - 1;
+    if (left > 0) issueStatusSaving.set(id, left); else issueStatusSaving.delete(id);
+    issueStatusSaveEnds.set(id, issuesRequestSeq);
+  }
+}
+
 function issueStatusForm(i) {
   const id = 'st-' + i.id;
   const sel = el('select', { id: id, 'data-focus-key': 'st:' + i.id }, []);
@@ -1852,18 +1942,10 @@ function issueStatusForm(i) {
     // while the server holds the other status. The server answers
     // { unchanged: true } and writes no history line for a same-status save.
     const value = sel.value;
-    let r;
-    issueStatusSaving.set(i.id, (issueStatusSaving.get(i.id) || 0) + 1);
-    try {
-      r = await api('POST', '/api/issues/' + encodeURIComponent(i.id), { status: value, by: 'dashboard' });
-    } catch (_) {
-      // No answer from the server: the status may or may not have changed.
+    const r = await postIssueStatus(i.id, value);
+    if (!r) {
       issueSay('The dashboard server did not answer. The status may not be saved. Refresh the page to see the current status.');
       return;
-    } finally {
-      const left = (issueStatusSaving.get(i.id) || 1) - 1;
-      if (left > 0) issueStatusSaving.set(i.id, left); else issueStatusSaving.delete(i.id);
-      issueStatusSaveEnds.set(i.id, issuesRequestSeq);
     }
     if (!r.ok) { issueSay((r.json && r.json.error) || 'The status could not be saved.'); return; }
     // Clear the draft only if it is still the value saved: a choice made
@@ -1872,7 +1954,10 @@ function issueStatusForm(i) {
     issueSay(r.json && r.json.unchanged
       ? 'The status is already ' + issueStatusLabel(i.kind, value) + '.'
       : 'Status saved: ' + issueStatusLabel(i.kind, value) + '.');
+    // On the board a new status can be a new column: go there with the card.
+    issueFollow = i.id;
     await refreshIssues();
+    issueFollow = '';
     refresh();
   } }, ['Save status']);
   return el('div', { class: 'issue-status-form' }, [el('label', { for: id }, ['Status']), sel, save]);
@@ -2183,6 +2268,253 @@ function issueNode(i) {
   return details;
 }
 
+// ----- the items as a board (issue #75) -----
+//
+// One column per stage. The columns come from the server (COLUMNS in
+// lib/issues.js, sent with the items), so there is no copy here to keep in
+// step. A card is issueNode() as the list draws it, inside a wrapper that adds
+// the Move control: the actions, the rule that a security item gets no public
+// link, and the sections of extensions are therefore the same in both layouts.
+
+// The column that holds the item's status, or null when the server sent no
+// column table (an older server under a newer page).
+function issueColumnOf(i) {
+  return (state.issueMeta.columns || []).find((c) => ((c.statuses && c.statuses[i.kind]) || []).includes(i.status)) || null;
+}
+
+// Every column, except that Done goes while the Status filter is on Open: that
+// filter leaves out exactly the items Done holds, and an always empty column
+// would read as "nothing is done". A jump from a card ("Issues: N") switches
+// the filters off and promises N items, so Done shows then, whatever the
+// Status filter still says.
+function issueShownColumns() {
+  const hideDone = state.issueStatus === 'open' && !state.issueSession;
+  return (state.issueMeta.columns || []).filter((c) => !(c.done && hideDone));
+}
+
+// What moving the item to the column means. `same`: it is there already and
+// keeps its status, because a column can hold two ("Fix ready" is in Ready to
+// send, and a drop on that column must not turn it into "Issue drafted").
+// `refused`: the kind has no status there (a bug is never Fixed). Otherwise
+// the first status of the column for the kind.
+function issueMovePlan(i, col) {
+  const keys = (col.statuses && col.statuses[i.kind]) || [];
+  if (!keys.length) return { refused: true };
+  if (keys.includes(i.status)) return { status: i.status, same: true };
+  return { status: keys[0] };
+}
+
+const ISSUE_KIND_WORDS = { bug: 'a bug', upstream: 'an upstream bug', security: 'a security report' };
+
+// Move one item, for a drop and for the Move control. `follow` is true for the
+// control: focus is on it, so the page goes to the card's new place. After a
+// drop the page stays where the user is, which is usually at the next card to
+// drag. Every way this can end says so in the note.
+async function moveIssue(id, colKey, follow) {
+  // From state, not from the card that was drawn: the draw can be older than
+  // the data (a rebuild waits for a control in use), and "already there" has
+  // to be about the item as it is.
+  const i = state.issues.find((x) => x.id === id);
+  const col = (state.issueMeta.columns || []).find((c) => c.key === colKey);
+  if (!i || !col) { issueSay('Nothing changed: that item is no longer here.'); return; }
+  const name = '"' + i.title + '"';
+  const plan = issueMovePlan(i, col);
+  if (plan.refused) {
+    const here = issueColumnOf(i);
+    issueSay('Nothing changed: ' + (ISSUE_KIND_WORDS[i.kind] || 'this item') + ' has no status in the ' + col.label + ' column. ' +
+      name + ' stays in ' + (here ? 'the ' + here.label : 'its') + ' column.');
+    return;
+  }
+  // Not while a save for the item is in flight: its status here is then the
+  // old one, and a move back would be dropped as "already there". The server
+  // writes no history line for a status that does not change.
+  if (plan.same && !issueStatusSaving.has(id)) {
+    issueSay(name + ' is already in ' + col.label + '. Nothing changed.');
+    return;
+  }
+  // Choices not saved yet, in the open card's Status select and in the Move
+  // control. The move is the newer decision about the same thing, so a choice
+  // made before it goes: a Status select that still read "Issue filed" on a
+  // card just dropped on Verified would be one press from undoing the drop. A
+  // choice made while the request runs is newer still, and stays.
+  const drafts = [issueStatusDrafts, issueMoveDrafts].map((m) => [m, m.get(id)]);
+  const r = await postIssueStatus(id, plan.status);
+  if (!r) {
+    issueSay('The dashboard server did not answer. The item may not be moved. Refresh the page to see where it is.');
+    return;
+  }
+  if (!r.ok) {
+    issueSay('Nothing changed: ' + ((r.json && r.json.error) || 'the item could not be moved.'));
+    if (r.status === 404) { await refreshIssues(); refresh(); }
+    return;
+  }
+  drafts.forEach(([m, before]) => { if (m.get(id) === before) m.delete(id); });
+  const now = Object.assign({}, i, r.json && r.json.issue);
+  // Into state before the refresh lands, so a second move in between starts
+  // from the new status.
+  state.issues = state.issues.map((x) => (x.id === id ? Object.assign({}, x, { status: now.status }) : x));
+  if (follow) issueFollow = id;
+  await refreshIssues();
+  issueFollow = '';
+  // Said after the rebuild: it moves focus, and a screen reader stops what it
+  // is saying when focus moves.
+  issueSay(r.json && r.json.unchanged ? name + ' is already in ' + col.label + '. Nothing changed.'
+    : 'Moved ' + name + ' to ' + col.label + '. Status: ' + issueStatusLabel(now.kind, now.status) + '.' +
+      (issueMatches(now) ? ''
+        : state.issueStatus === 'open' && issueIsDone(now) ? ' It is not shown while the Status filter is on Open.'
+          : ' Your filters hide it now.'));
+  refresh();
+}
+
+// The way to move a card without a drag (WCAG 2.5.7). Select, then a button,
+// like the Move of the session board's selection bar and like Save status, and
+// for the reason given there: on Windows the arrow keys fire change on every
+// option they pass, and each one would be a status and a history line.
+//
+// A column the item's kind has no status in is left out, so there is no choice
+// here that is refused. Done is offered while it is hidden: moving a card out
+// of the open ones is the last step of the usual road.
+function issueMoveControl(i) {
+  const id = 'mv-' + i.id;
+  const here = issueColumnOf(i);
+  const cols = (state.issueMeta.columns || []).filter((c) => !issueMovePlan(i, c).refused);
+  const draft = issueMoveDrafts.get(i.id);
+  const picked = cols.some((c) => c.key === draft) ? draft : here && here.key;
+  const sel = el('select', { id: id, 'data-focus-key': 'mv:' + i.id }, cols.map((c) => {
+    const o = el('option', { value: c.key }, [c.label]);
+    if (c.key === picked) o.selected = true;
+    return o;
+  }));
+  sel.addEventListener('change', () => { issueMoveDrafts.set(i.id, sel.value); });
+  // The title is in both names: "Move to" repeated down a column says nothing
+  // about which card a control belongs to.
+  return el('div', { class: 'issue-move' }, [
+    el('label', { for: id }, ['Move to', el('span', { class: 'visually-hidden' }, [' column: ' + i.title])]),
+    sel,
+    el('button', { type: 'button', class: 'small', 'data-focus-key': 'mvgo:' + i.id, 'aria-label': 'Move ' + i.title,
+      onclick: () => moveIssue(i.id, sel.value, true) }, ['Move']),
+  ]);
+}
+
+// What a dragged card carries. A type of its own, not text/plain as on the
+// session board: an open card holds text and links that can be dragged too,
+// and only a drag that has this type is a card.
+const ISSUE_DRAG_TYPE = 'application/x-dashboard-issue';
+
+function issueCardNode(i) {
+  const item = issueNode(i);
+  const summary = item.firstElementChild;
+  // The sessions are a section of the open item; the closed card says how many.
+  const sessions = (i.linkedSessions || []).length;
+  const age = summary.querySelector('.issue-age');
+  if (sessions && age) age.before(badge('', ['Sessions: ' + sessions]));
+  const card = el('div', { class: 'issue-card issue-' + i.kind }, [item, issueMoveControl(i)]);
+  // The summary is the handle, not the card. Inside a draggable element the
+  // mouse cannot select text (the drag wins), and the open part is full of
+  // text to copy; and the Move control must not start a drag either.
+  summary.draggable = true;
+  summary.addEventListener('dragstart', (e) => {
+    // Selected text and links start drags of their own, which bubble up here.
+    if (e.target !== summary) return;
+    e.dataTransfer.setData(ISSUE_DRAG_TYPE, i.id);
+    e.dataTransfer.effectAllowed = 'move';
+    // Show the whole card under the pointer, except when it is open: that is
+    // often taller than the window.
+    if (!item.open) {
+      const r = card.getBoundingClientRect();
+      e.dataTransfer.setDragImage(card, e.clientX - r.left, e.clientY - r.top);
+    }
+    issueDrag = { item: i, node: summary };
+  });
+  summary.addEventListener('dragend', () => {
+    issueDrag = null;
+    if (issuesPending) renderIssues();
+  });
+  return card;
+}
+
+function issueColumnNode(col, items) {
+  // tabindex -1 and a focus key: focus lands on the column when the card that
+  // had it leaves the board (focusOnIssueBoard), and stays through a rebuild.
+  const node = el('div', {
+    class: 'column issue-column', 'data-col': col.key, 'data-focus-key': 'icol:' + col.key,
+    role: 'group', 'aria-label': col.label + ', ' + plural(items.length, 'item'), tabindex: '-1',
+  }, [
+    el('div', { class: 'col-head' }, [
+      el('h3', { class: 'col-label', text: col.label }, []),
+      el('span', { class: 'count', text: String(items.length) }, []),
+    ]),
+    el('div', { class: 'col-body' }, items.length ? items.map(issueCardNode)
+      : [el('div', { class: 'col-empty', text: '—' }, [])]),
+  ]);
+  const clear = () => node.classList.remove('dragover', 'dragrefuse');
+  node.addEventListener('dragover', (e) => {
+    if (!Array.from(e.dataTransfer.types).includes(ISSUE_DRAG_TYPE)) return;
+    // A column that will refuse the card takes the drop all the same: without
+    // preventDefault() the browser sends no drop event, and the card would
+    // jump back with no word about why.
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    node.classList.add(issueDrag && issueMovePlan(issueDrag.item, col).refused ? 'dragrefuse' : 'dragover');
+  });
+  node.addEventListener('dragleave', (e) => { if (!node.contains(e.relatedTarget)) clear(); });
+  node.addEventListener('drop', (e) => {
+    clear();
+    const id = e.dataTransfer.getData(ISSUE_DRAG_TYPE);
+    if (!id) return;
+    e.preventDefault();
+    moveIssue(id, col.key, false);
+  });
+  return node;
+}
+
+function drawIssueBoard(listEl, shown, columns) {
+  if (!columns.length) {
+    listEl.appendChild(el('p', { class: 'col-empty', text: 'The dashboard server is older than this page and sends no columns. Restart the server, or select List.' }, []));
+    return;
+  }
+  columns.forEach((col) => {
+    // `shown` is sorted, so each column is in the order of the Sort select.
+    listEl.appendChild(issueColumnNode(col, shown.filter((i) => issueColumnOf(i) === col)));
+  });
+}
+
+// The element both layouts draw into, dressed for the one in force. The board
+// scrolls sideways inside it, so there it is a tab stop with a name, as
+// #boardView is; the list does not scroll and is neither.
+function dressIssueList(listEl) {
+  const board = state.issueLayout === 'board';
+  if (listEl.classList.contains('issue-board') === board) return;
+  listEl.className = board ? 'board fill issue-board' : 'issue-list';
+  const attrs = { role: 'group', 'aria-label': 'Items by stage', tabindex: '0' };
+  Object.keys(attrs).forEach((k) => (board ? listEl.setAttribute(k, attrs[k]) : listEl.removeAttribute(k)));
+}
+
+function syncIssueLayoutButtons() {
+  document.getElementById('issueLayoutList').setAttribute('aria-pressed', String(state.issueLayout === 'list'));
+  document.getElementById('issueLayoutBoard').setAttribute('aria-pressed', String(state.issueLayout === 'board'));
+}
+
+// Focus after a rebuild of the board. The same control in the card's new
+// column when the card moved, and the page goes there only when the user asked
+// for the move (issueFollow): a rebuild runs every minute, and focus() with
+// its default scroll would pull the board back to the last card used while the
+// user looks at another column.
+//
+// When the card is gone (moved to Done while Done is hidden, or filtered out),
+// focus goes to the column it was in, so the next Tab is the next card there
+// and not the top of the tab.
+function focusOnIssueBoard(listEl, node, focusKey, fromColumn) {
+  if (node) {
+    node.focus({ preventScroll: true });
+    if (issueFollow && focusKey.endsWith(':' + issueFollow)) node.scrollIntoView({ block: 'center', inline: 'center' });
+    return;
+  }
+  const col = Array.from(listEl.querySelectorAll('.issue-column')).find((c) => c.dataset.col === fromColumn);
+  if (col) col.focus({ preventScroll: true });
+  else document.getElementById('issuesSection').focus();
+}
+
 async function deleteIssue(i) {
   // confirm() is modal and keyboard-safe, and a delete here cannot be undone:
   // the CLI has no delete, so this is the only way an item goes away.
@@ -2202,6 +2534,7 @@ async function deleteIssue(i) {
   }
   state.openIssues.delete(i.id);
   issueStatusDrafts.delete(i.id);
+  issueMoveDrafts.delete(i.id);
   issueSay('Deleted "' + i.title + '".');
   await refreshIssues();
   document.getElementById('issuesSection').focus();
@@ -2354,6 +2687,14 @@ async function saveIssueEdit(e) {
     document.getElementById('issuesSection').focus();
   });
   sortSel.addEventListener('change', () => { state.issueSort = sortSel.value; savePrefs(); renderIssues(); });
+  [['issueLayoutList', 'list'], ['issueLayoutBoard', 'board']].forEach(([id, layout]) => {
+    document.getElementById(id).addEventListener('click', () => {
+      state.issueLayout = layout;
+      savePrefs();
+      syncIssueLayoutButtons();
+      renderIssues();
+    });
+  });
   search.addEventListener('input', () => { state.issueQuery = search.value; renderIssues(); });
   search.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !search.value) return;
@@ -2368,6 +2709,19 @@ async function saveIssueEdit(e) {
   listEl.addEventListener('focusout', () => {
     setTimeout(() => { if (issuesPending) renderIssues(); }, 0);
   });
+  // A press inside the list holds rebuilds back until its click has been sent
+  // (renderIssues says why). The release is a timeout after pointerup, because
+  // the browser sends the click after it in the same task. Two seconds at the
+  // most: the release of a press that opened a native <select> can go to the
+  // popup and never reach the page.
+  listEl.addEventListener('pointerdown', () => { issuePressUntil = Date.now() + 2000; });
+  ['pointerup', 'pointercancel'].forEach((type) => window.addEventListener(type, () => {
+    if (!issuePressUntil) return;
+    setTimeout(() => {
+      issuePressUntil = 0;
+      if (issuesPending) renderIssues();
+    }, 0);
+  }));
 
   const dlg = document.getElementById('issueEditDialog');
   document.getElementById('issueEditForm').addEventListener('submit', saveIssueEdit);
@@ -3448,14 +3802,21 @@ function render() {
 // much of the board fits: the window, a side panel that opens or closes
 // (body.side-open narrows the page), the Fill width toggle, another tab
 // (the board is hidden, its width is 0, and the bar goes with it).
+//
+// The Issues tab's board (issue #75) has the same bar for the same reason.
+// Its element is also the list, which must never get one, so a pair counts
+// only while its first element has the class .board.
+const BOARD_SCROLLS = [['boardView', 'boardScroll'], ['issueList', 'issueScroll']];
 function syncBoardScroll() {
-  const board = document.getElementById('boardView');
-  const bar = document.getElementById('boardScroll');
+  BOARD_SCROLLS.forEach((pair) => syncScrollPair(document.getElementById(pair[0]), document.getElementById(pair[1])));
+}
+
+function syncScrollPair(board, bar) {
   if (!board || !bar) return;
   // One pixel of slack: scrollWidth and clientWidth are rounded separately,
   // and a board that fits exactly must not grow a scrollbar that scrolls
   // nothing. Under 720px the columns stack and nothing overflows sideways.
-  const need = board.scrollWidth > board.clientWidth + 1;
+  const need = board.classList.contains('board') && board.scrollWidth > board.clientWidth + 1;
   bar.classList.toggle('hidden', !need);
   // The board's own scrollbar goes while this one stands in for it.
   board.classList.toggle('proxied', need);
@@ -3475,16 +3836,16 @@ function copyScrollLeft(from, to) {
   if (Math.abs(to.scrollLeft - from.scrollLeft) > 1) to.scrollLeft = from.scrollLeft;
 }
 
-(function wireBoardScroll() {
-  const board = document.getElementById('boardView');
-  const bar = document.getElementById('boardScroll');
+BOARD_SCROLLS.forEach((pair) => {
+  const board = document.getElementById(pair[0]);
+  const bar = document.getElementById(pair[1]);
   if (!board || !bar) return;
   board.addEventListener('scroll', () => copyScrollLeft(board, bar), { passive: true });
   bar.addEventListener('scroll', () => copyScrollLeft(bar, board), { passive: true });
   // Without ResizeObserver the bar still follows every render(), which runs
   // on each poll: a resize is then picked up a few seconds late, not never.
   if (typeof ResizeObserver === 'function') new ResizeObserver(syncBoardScroll).observe(board);
-}());
+});
 
 // ---------- card actions ----------
 
@@ -4518,6 +4879,7 @@ function setView(which) {
     document.getElementById('issueBounty').value = state.issueBounty;
     document.getElementById('issueCve').value = state.issueCve;
     document.getElementById('issueSort').value = state.issueSort;
+    syncIssueLayoutButtons();
     refreshIssues();
   }
   // An extension's tab (issue #68): the core shows and hides its panel like
