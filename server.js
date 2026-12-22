@@ -482,8 +482,9 @@ async function handleApi(req, res, pathname, query) {
   }
 
   // The Issues tab (issue #48). Every write here is behind the write gate at
-  // the top of handleApi, like everything else. The status table travels with
-  // the list so the tab never carries its own copy.
+  // the top of handleApi, like everything else. The status table, and the
+  // board's column table (issue #75), travel with the list so the tab never
+  // carries its own copy.
   if (method === 'GET' && pathname === '/api/issues') {
     return sendJson(res, 200, {
       // severityKey is computed, never stored: the tab sorts on it, and the
@@ -496,6 +497,7 @@ async function handleApi(req, res, pathname, query) {
       kinds: issues.KINDS,
       roles: issues.LINK_ROLES,
       statuses: issues.STATUSES,
+      columns: issues.COLUMNS,
       done: Array.from(issues.DONE_STATUSES),
       severities: issues.SEVERITY_LEVELS,
       bounty: issues.BOUNTY_LEVELS,

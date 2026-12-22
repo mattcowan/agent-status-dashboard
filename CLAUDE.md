@@ -194,6 +194,14 @@ lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
                      issueActions() in public/app.js. The CLI has no delete;
                      that is the user's,
                      from the tab, the way Done is.
+                     COLUMNS (issue #75) is the board layout's table, beside
+                     STATUSES and sent with it: which statuses each column
+                     holds, per kind. The first status in a list is the one a
+                     move sets. Every status of every kind is in exactly one
+                     column, and only the `done` column holds DONE_STATUSES;
+                     test/issue-board.test.js fails when a new status has no
+                     column, because its items would leave the board in
+                     silence.
                      Session links (issue #54): `sessions` is written only by
                      link() and a `role` on create/update, never by a patch
                      (cleanPatch does not know the key). sessionLinks() adds
@@ -449,6 +457,11 @@ npm test                           # node --test over test/
   loads only what the settings store turns on, so a suite with an in-memory
   settings store runs no extension unless it turns one on. `extensions:
   false` gives a host over no folder.
+- **Page code** has no module to require. `test/issue-board.test.js` lifts a
+  pure top-level function out of `public/app.js` by name and runs it in a
+  `vm` context with the state it reads (`pageFunction()`). Use that for a
+  decision the page makes, and keep such a decision in a function of its own;
+  what needs a DOM is checked in a browser.
 - `lib/origin.js` is a pure function of two headers and a port precisely so
   the gate can be tested without binding a port. Keep new security decisions
   equally testable.
@@ -534,7 +547,33 @@ One file, no framework, no build. Conventions in force:
   board itself is the keyboard's scroll target. Anything new that changes how
   much of the board fits without a `render()` must call `syncBoardScroll()`
   (`setView()` and `syncSidePanels()` do); the `ResizeObserver` is only the
-  net under that, and it runs a frame late.
+  net under that, and it runs a frame late. The Issues board has a bar of its
+  own, `#issueScroll`: `BOARD_SCROLLS` lists the pairs, and one function syncs
+  both.
+- **The Issues tab has two layouts and one render** (issue #75).
+  `renderIssues()` draws the list or the board into the same `#issueList`, so
+  every guard in it holds for both; do not give the board a render of its own.
+  A card is `issueNode()` in a wrapper that adds the Move control, which is
+  what keeps "no public link on a security item" and the extension sections
+  true on the board without a second copy. What the board adds:
+  - A rebuild also waits while a card is dragged (`issueDrag`) and between
+    the press and the release of a click (`issuePressUntil`). The second one
+    is for the list too: the press on a button is what takes focus from a
+    select, that starts the rebuild that waited for the select, and the button
+    was gone before the release, so the browser sent no click.
+  - After a rebuild, focus goes back to the same control in the card's new
+    column. The page scrolls there only after the user's own Move or Save
+    status (`issueFollow`), never after a background refresh or a drop. When
+    the card left the board, focus goes to the column it was in.
+  - The drag handle is the `<summary>`, and the drag carries its own type
+    (`ISSUE_DRAG_TYPE`), not `text/plain`. With the whole card draggable, the
+    mouse could not select text in an open card; with `text/plain`, a drag of
+    that text would be read as a card.
+  - A move and **Save status** both send through `postIssueStatus()`, which
+    keeps the counts that protect an unsaved choice while a request runs.
+  - A column that refuses the card's kind still takes the drop. The browser
+    sends no event for a drop that is not taken, and the reason could then not
+    be given.
 - **State lives in the `state` object at the top**, preferences persist through
   `loadPrefs()`/`savePrefs()` into one `localStorage` key. **Every persisted
   value is validated on read** against a known set, because a stale or

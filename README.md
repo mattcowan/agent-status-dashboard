@@ -969,7 +969,11 @@ node bin/status.js issue notes example-item
 
 ### What the tab shows
 
-Each item is one row. Select the row to open it. The row shows the kind, the
+The tab has two layouts. **List** shows each item as a row. **Board** shows
+each item as a card in a column (see [The board of items](#the-board-of-items)).
+The two buttons are next to the heading, and your choice is remembered.
+
+In the list, select a row to open it. The row shows the kind, the
 title, the status, the severity level, the bug bounty state and the
 repository. A row also shows **⚑ Needs triage** when `triage` is set, and
 **CVE eligible** when `cveEligible` is set and `cve` is empty. When `cve` is
@@ -1002,9 +1006,9 @@ set, the row shows the CVE id. An open item shows:
   **Show card** says so and stays on the Issues tab.
 - The history.
 
-A card on the board shows **Issues: N** when N items link to its session.
-N counts every linked item, in any status, also an item that the session
-only changed.
+A session card on the **Board** tab shows **Issues: N** when N items link to
+its session. N counts every linked item, in any status, also an item that the
+session only changed.
 Select it to see only those items on the Issues tab. A bar above the list says
 that the other filters are off. Select **Show all items** to go back to your
 filters. This view is not remembered.
@@ -1021,13 +1025,61 @@ select **×**, select **Cancel**, or push Escape. The project editor and
 **⚙ Settings** also have a **×** button.
 
 The **Kind**, **Status**, **Project**, **Bug bounty**, **CVE** and **Search**
-controls filter the list. **Project** lists each repository, or each slug when
-an item has no repository. **Status** starts at **Open**. **Status** also has
+controls filter the list and the board. **Project** lists each repository, or
+each slug when an item has no repository. **Status** starts at **Open**.
+**Status** also has
 **Needs triage**, which shows the marked items of every status. **CVE** has
 **CVE eligible**, **Eligible, no CVE yet** and **Not marked eligible**.
-**Sort** puts the list in
+**Sort** puts the list, and each column of the board, in
 order of the last change, of severity (most severe first), or of bug bounty
 (eligible first, then severity). Your choices are remembered, except Search.
+
+### The board of items
+
+Select **Board** on the Issues tab. Each column is one stage. A bug and a
+security report have different statuses, so a column holds the statuses of the
+same stage:
+
+| Column | Bugs and upstream bugs | Security reports |
+|-|-|-|
+| **Found** | Found | Found |
+| **Verified** | Verified | Verified |
+| **Ready to send** | Issue drafted, not filed; Fix ready, not submitted | Report drafted, not sent |
+| **Sent** | Issue filed | Reported |
+| **In review** | PR open | Acknowledged |
+| **Fixed** | (none) | Fixed |
+| **Done** | Merged; Closed | Disclosed; Closed |
+
+A card shows the same things as a row of the list, and **Sessions: N** when
+sessions are linked to the item. Select the card to open it in its column. An
+open card has the same content as an open row.
+
+There are two ways to move an item:
+
+- Drag the card to a different column. Hold it by its title or its badges.
+- On the card, select a column in **Move to**, then select **Move**.
+
+The item gets the first status that the table shows for its kind in that
+column. The history gets one line. To set a different status, open the card
+and use **Status** and **Save status**.
+
+- If the item is already in the column, nothing changes. An item with the
+  status "Fix ready, not submitted" keeps it.
+- A bug and an upstream bug have no status in **Fixed**. **Move to** does not
+  list that column for them. If you drop such a card there, nothing changes,
+  and a message says why.
+- A move also clears a status that you selected in the open card but did not
+  save.
+
+While **Status** is **Open**, the board does not show the **Done** column. An
+item that you move to **Done** then goes out of view, and a message says so.
+With a different **Status**, or after you select **Issues: N** on a session
+card, the board shows **Done**.
+
+If the columns are wider than the window, the board scrolls sideways. In a
+window of 720 pixels or less, each column is below the one before it.
+
+### Where the items are
 
 The items are in `data/issues.json`, which is not committed. Security items
 can hold details of vulnerabilities that are not yet reported. Keep them out
