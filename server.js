@@ -20,6 +20,7 @@ const pendingEnds = require('./lib/pending-ends');
 const hibearnate = require('./lib/hibearnate');
 const issues = require('./lib/issues');
 const extensionsLib = require('./lib/extensions');
+const searchLib = require('./lib/search');
 
 const VERSION = require('./package.json').version;
 
@@ -465,6 +466,21 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, { cards: store.withProjectMeta(store.listArchive()) });
   }
 
+  // Search the cards, the items and the projects (issue #69): what
+  // `status.js search` prints. A read, so the gate at the top asks only for a
+  // loopback Host. This is where the two stores meet, as in linkedSessions():
+  // lib/search.js gets their contents as plain data and never a store.
+  if (method === 'GET' && pathname === '/api/search') {
+    const q = searchLib.parseQuery(query);
+    if (q.error) return sendJson(res, 400, { error: q.error });
+    return sendJson(res, 200, searchLib.search({
+      cards: store.listCards(null),
+      archive: store.listArchive(),
+      projects: store.projectSummary(),
+      issues: issueStore.list(),
+    }, q));
+  }
+
   // The Issues tab (issue #48). Every write here is behind the write gate at
   // the top of handleApi, like everything else. The status table travels with
   // the list so the tab never carries its own copy.
@@ -582,9 +598,14 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, { card });
   }
 
-  // CLI resolve: find the active card for a project path (no explicit session)
+  // CLI resolve: find the active card for a project path (no explicit
+  // session), or the card of one session, on the board or in the archive.
+  // `status.js search` asks the second to learn which folder the session that
+  // runs it works in (issue #69). POST /api/cards would answer that too, but
+  // it creates the card and counts as activity.
   if (method === 'GET' && pathname === '/api/resolve') {
-    const card = query.project ? store.resolveByProject(query.project) : null;
+    const card = query.session ? store.getCardAnywhere(query.session)
+      : query.project ? store.resolveByProject(query.project) : null;
     return sendJson(res, 200, { card });
   }
 

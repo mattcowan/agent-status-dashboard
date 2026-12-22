@@ -34,6 +34,15 @@
 //   issue prompt <id>                    -> the item's starter prompt only
 //   issue statuses                       -> the status keys for each kind
 //
+// Search (issue #69) — earlier work on the same thing. Reads only: it creates
+// no card and does not count as activity:
+//   search <words>                       -> cards, issue items and projects that hold
+//                                           all the words, newest first
+//          [--all | --project <folder>]     default: the folder on this session's
+//                                           card, else the current folder
+//          [--kind card|issue|project] [--limit N] [--json]
+//              columns: kind, id, date, state, folder, title
+//
 // Utility:
 //   ensure-server        start the dashboard server if it is not running
 //   url                  print the dashboard URL
@@ -656,6 +665,138 @@ async function issueCommand() {
   fail('usage: status.js issue <add|set|link|notes|list|show|prompt|statuses> — see the header of bin/status.js');
 }
 
+// ---------- search (issue #69) ----------
+
+const SEARCH_USAGE = 'usage: status.js search <words> [--all | --project <folder>] ' +
+  '[--kind card|issue|project] [--limit N] [--json]';
+// Each flag, and whether it takes a value.
+const SEARCH_FLAGS = { all: false, json: false, kind: true, limit: true, project: true, session: true };
+
+// Not parseArgs(): that reads the word after any flag as its value, so
+// `search --all upload limit` would search for "limit" only. The other
+// subcommands depend on that rule (`--headline "…"`), so this one has a parser
+// that knows which flags take a value. A flag it does not know is an error:
+// `--projects x` read as a word, or dropped, would answer another question
+// than the one asked. Everything after a bare `--` is words.
+function searchArgs(argv) {
+  const out = {};
+  const words = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') { words.push(...argv.slice(i + 1)); break; }
+    if (a.slice(0, 2) !== '--') { words.push(a); continue; }
+    const key = a.slice(2);
+    if (!Object.prototype.hasOwnProperty.call(SEARCH_FLAGS, key)) return { error: 'unknown option ' + a + '. ' + SEARCH_USAGE };
+    if (!SEARCH_FLAGS[key]) { out[key] = true; continue; }
+    const value = argv[++i];
+    if (value === undefined || !value.trim() || value.slice(0, 2) === '--') return { error: a + ' needs a value. ' + SEARCH_USAGE };
+    out[key] = value;
+  }
+  out.q = words.join(' ').trim();
+  if (!out.q) return { error: SEARCH_USAGE };
+  if (out.all && out.project) return { error: 'use --all or --project, not both.' };
+  return out;
+}
+
+// The folder to search when neither --project nor --all is given: the one on
+// this session's card, because a session often runs a command from a
+// sub-folder or from another folder entirely. GET /api/resolve and not
+// resolveOrCreateSession(): a search must not put a card on the board or
+// reopen an ended one. With no card, the current folder as it is.
+async function searchFolder(session, cwd) {
+  if (session) {
+    const r = await request('GET', '/api/resolve?session=' + encodeURIComponent(session));
+    const card = r.json && r.json.card;
+    if (card && typeof card.project === 'string' && card.project.trim()) return card.project;
+  }
+  return cwd;
+}
+
+// Stored text on one line of a terminal: line breaks, tabs (they separate the
+// columns) and control characters (an escape sequence can move the cursor)
+// become spaces, and a long title is cut. By code point, so an emoji is never
+// cut in half.
+const MAX_SEARCH_TITLE = 100;
+function cell(value) {
+  return String(value).replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+}
+function clip(text, max) {
+  const chars = Array.from(text);
+  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : text;
+}
+
+// The day in the machine's own time zone, as the board shows it.
+function localDay(iso) {
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+function searchLine(r) {
+  const state = r.kind === 'card' ? (r.archived ? 'archived' : r.column)
+    : r.kind === 'issue' ? r.issueKind + ', ' + r.status
+      : r.sessions + (r.sessions === 1 ? ' session' : ' sessions');
+  // A project's only id is its folder, which has its own column.
+  return [r.kind, r.kind === 'project' ? '' : r.id, r.at ? localDay(r.at) : '', state, r.project || r.repo || '']
+    .map((v) => cell(v) || '-').concat(clip(cell(r.title), MAX_SEARCH_TITLE) || '(no title)').join('\t');
+}
+
+// What to print when nothing matched. It names the folder, because the reader
+// did not always choose it, and says how to look further. When no session
+// ever ran in that folder, a parent folder that has sessions is offered and
+// not searched: a parent is often a folder that holds many projects, and a
+// search must not reach another project unless it is asked to.
+async function noResults(q, folder) {
+  const head = 'No results for "' + cell(q) + '" in ';
+  if (!folder) return head + 'any project.\n';
+  let text = head + folder + '.\n';
+  const r = await request('GET', '/api/projects/summary');
+  const folders = ((r.json && r.json.projects) || []).map((p) => p.project);
+  if (folders.length && !folders.some((f) => normalizePath(f) === normalizePath(folder))) {
+    const parent = folders.filter((f) => isUnder(folder, f)).sort((a, b) => normalizePath(b).length - normalizePath(a).length)[0];
+    text += 'No session has worked in that folder.' +
+      (parent ? ' To search the parent folder that has sessions, add --project "' + parent + '".' : '') + '\n';
+  }
+  return text + 'To search every project, add --all.\n';
+}
+
+// args: what searchArgs() returned. ctx: { cwd, session }. Returns { text } to
+// print or { error }. Apart from main() so a test can run it against its own
+// server without ensureServer().
+async function runSearch(args, ctx) {
+  const params = new URLSearchParams({ q: args.q });
+  let folder = null;
+  if (args.all) params.set('all', '1');
+  else {
+    folder = args.project ? path.resolve(ctx.cwd, args.project) : await searchFolder(args.session || ctx.session, ctx.cwd);
+    params.set('project', folder);
+  }
+  if (args.kind) params.set('kind', args.kind);
+  if (args.limit) params.set('limit', args.limit);
+  const r = await request('GET', '/api/search?' + params.toString());
+  if (r.down) return { error: 'the dashboard server did not answer.' };
+  if (r.status === 404) {
+    return { error: 'the running server has no search. It is older than this CLI: restart it ' +
+      '(stop the process in data/server.pid, then run ensure-server).' };
+  }
+  if (!r.ok || !r.json) return { error: (r.json && r.json.error) || ('HTTP ' + r.status) };
+  if (args.json) return { text: JSON.stringify(r.json, null, 2) + '\n' };
+  const list = r.json.results;
+  if (!list.length) return { text: await noResults(args.q, folder) };
+  const more = r.json.total > list.length
+    ? '(' + list.length + ' of ' + r.json.total + ' results. Add a word, or use --limit.)\n' : '';
+  return { text: list.map(searchLine).join('\n') + '\n' + more };
+}
+
+async function searchCommand() {
+  const args = searchArgs(process.argv.slice(3));
+  if (args.error) fail(args.error);
+  await ensureServer();
+  const r = await runSearch(args, { cwd: process.cwd(), session: envSessionId() });
+  if (r.error) fail(r.error);
+  process.stdout.write(r.text);
+  process.exit(0);
+}
+
 async function main() {
   const cmd = process.argv[2];
   switch (cmd) {
@@ -671,6 +812,7 @@ async function main() {
     case 'done-for-review': return claudeUpdate({ column: 'task_completed', auto: false }, 'Ready for Review');
     case 'end': return claudeEnd();
     case 'issue': return issueCommand();
+    case 'search': return searchCommand();
 
     case 'ensure-server': {
       const ok = await ensureServer();
@@ -691,7 +833,7 @@ async function main() {
     }
     default:
       process.stderr.write('Usage: status.js <hook-user-prompt|hook-stop|hook-post-edit|hook-session-end|' +
-        'set|note|needs-input|done-for-review|end|issue|ensure-server|url|whoami> [--flags]\n');
+        'set|note|needs-input|done-for-review|end|issue|search|ensure-server|url|whoami> [--flags]\n');
       process.exit(1);
   }
 }
@@ -701,4 +843,4 @@ async function main() {
 // server.js makes with createServer() and main().
 if (require.main === module) main();
 
-module.exports = { parseArgs, issueFlags, cveFilter, roleLinkMissing };
+module.exports = { parseArgs, issueFlags, cveFilter, roleLinkMissing, searchArgs, runSearch };
