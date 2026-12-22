@@ -1044,7 +1044,7 @@ Each other open tab of the dashboard that runs the extension also loads again, a
 
 A settings dialog sends the extension settings only when you changed one of them in that dialog. So a dialog that was open before a change in a different tab does not undo that change when you save a different setting.
 
-If an extension causes an error when it starts, or in one of its routes, the server turns it off. The board continues to work. **⚙ Settings** shows the reason. To try again, turn the extension off, save, and turn it on.
+If an extension causes an error when it starts, or in one of its routes, the server turns it off. It does the same when work that the extension started in the background fails, if it can find which extension started the work. The board continues to work. **⚙ Settings** shows the reason. To try again, turn the extension off, save, and turn it on.
 
 When an extension starts again, the server reads the files of its folder again. A module that the extension loads from outside its folder stays in memory until the server restarts.
 
@@ -1137,6 +1137,11 @@ A handler gets one object, `ctx`:
 | `ctx.signal` | An `AbortSignal`. It aborts when the browser closes the connection before the answer is complete, and when the extension stops. |
 
 If a handler throws, or its promise rejects, the server turns the extension off. Catch the errors that you expect, and send an answer with an error status.
+
+Handle the errors of background work too:
+
+- **A promise that you do not wait for.** If it rejects and nothing handles it, the server writes one line to its log and continues. It turns the extension off if it can find that the promise came from the extension. It cannot find this for each promise: for example, not when code outside the extension rejects it.
+- **An error that a timer or an event handler throws.** The server saves the board and stops. The next hook starts it again. Use `try` and `catch` in the function that the timer or the event calls.
 
 ### The page API
 
