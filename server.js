@@ -1317,11 +1317,83 @@ function shutdown() {
   process.exit(0);
 }
 
+// Write what is not on disk yet, for a process that is in trouble. The board
+// only when a save is pending; issueStore.flushSync() makes that check itself.
+// A write that fails is dropped here and not lost: flushSync() has scheduled
+// an ordinary save, which tries again and logs its own failure.
+function savePending() {
+  try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
+  try { issueStore.flushSync(); } catch (_) { /* ignore */ }
+}
+
+// A promise was rejected and nothing handles it (issue #77). Node's default is
+// to raise it as an uncaught exception, and the handler below ends the process
+// for those: one background request of one extension, failing after its route
+// had answered, took the board down for every session.
+//
+// The server goes on, for its own promises as much as an extension's (the
+// user's decision on the issue). Unlike a throw out of a timer or an event
+// handler, a rejection leaves no half-run synchronous code behind, and the
+// extension host cannot trace every rejection to the extension that caused it,
+// so "exit unless it was an extension" would still let one stop the server.
+// The board is written out all the same, in case this is the first sign of
+// something worse.
+//
+// One line in the log, with the first stack frame for a fault of our own. The
+// same line is not written twice within a minute: something that fails on a
+// timer would fill the log, which is only rotated when the server starts.
+const REJECTION_REPEAT_MS = 60 * 1000;
+let lastRejection = { text: '', at: 0 };
+function onUnhandledRejection(reason) {
+  // Nothing in here may throw: a throw from this handler is an uncaught
+  // exception, which is the exit it is here to prevent.
+  try {
+    if (!extensions || !extensions.claimRejection(reason)) {
+      let frame = '';
+      try { frame = (String(reason.stack).match(/^\s*(at .+)$/m) || [])[1] || ''; } catch (_) { /* no stack */ }
+      let text = extensionsLib.reasonText(reason) + (frame ? ' (' + frame + ')' : '');
+      if (extensions) text = extensions.redactAll(text);
+      text = text.replace(/\s+/g, ' ').trim().slice(0, 1000);
+      const now = Date.now();
+      if (text !== lastRejection.text || now - lastRejection.at >= REJECTION_REPEAT_MS) {
+        lastRejection = { text: text, at: now };
+        // eslint-disable-next-line no-console
+        console.error('[server] unhandled rejection: ' + text);
+      }
+    }
+  } catch (_) { /* go on: the board matters more than the line */ }
+  savePending();
+}
+
+// The two handlers for faults nothing else caught. Apart from main() so that a
+// test can install them in a child process with stand-in stores
+// (test/unhandled-rejections.test.js); createServer() never does.
+function installFaultHandlers() {
+  process.on('unhandledRejection', onUnhandledRejection);
+  // The listener's try/catch keeps a request from getting here; this is for
+  // a throw from a timer or an event handler. An extension's too: such a
+  // throw still ends the process, because nothing can say what state it left.
+  // So the stack goes through the same redaction as a rejection's reason: it
+  // can hold the extension's key. If that itself fails, the text is left out
+  // rather than written as it is.
+  process.on('uncaughtException', (err) => {
+    let text = '(the error could not be read)';
+    try {
+      const stack = String((err && err.stack) || err);
+      text = extensions ? extensions.redactAll(stack) : stack;
+    } catch (_) { /* the board matters more than the line */ }
+    // eslint-disable-next-line no-console
+    console.error('[server] uncaught: ' + text);
+    savePending();
+    process.exit(1);
+  });
+}
+
 // `node server.js`: the real stores, the configured port, and the process
 // handlers. Everything a test must not get lives here and not in
 // createServer(): the pid file, the exit on EADDRINUSE, and the signal, exit
-// and uncaughtException handlers, which would otherwise end or flush a test
-// runner's process.
+// and fault handlers, which would otherwise end or flush a test runner's
+// process.
 function main() {
   const app = createServer();
   const PORT = config.resolvePort();
@@ -1362,17 +1434,9 @@ function main() {
     // 'exit' needs nothing, because the lease runs out alone.
     try { if (busyLease && busyLease.held) busyLease.release(); } catch (_) { /* ignore */ }
   });
-  // The listener's try/catch keeps a request from getting here; this is for
-  // a throw from a timer or an event handler.
-  process.on('uncaughtException', (err) => {
-    // eslint-disable-next-line no-console
-    console.error('[server] uncaught: ' + ((err && err.stack) || err));
-    try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
-    try { issueStore.flushSync(); } catch (_) { /* ignore */ }
-    process.exit(1);
-  });
+  installFaultHandlers();
 }
 
 if (require.main === module) main();
 
-module.exports = { createServer, securityHeaders };
+module.exports = { createServer, securityHeaders, installFaultHandlers };

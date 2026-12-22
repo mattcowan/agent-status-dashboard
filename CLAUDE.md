@@ -267,8 +267,24 @@ lib/extensions.js    the extension host (issue #68). An extension is a folder
                      of the process (failed map) until the user turns it off
                      and on. A route that never answers is a 500, not a
                      failure of the extension. A floating promise an
-                     extension does not await is NOT caught: it reaches the
-                     process's uncaughtException handler like any other.
+                     extension does not await (issue #77) reaches the
+                     process's unhandledRejection handler in server.js,
+                     which logs it, saves the board and GOES ON, for the
+                     core's own promises too. It first asks
+                     claimRejection(): every call into an extension runs
+                     under running.run(entry, …) (AsyncLocalStorage), so
+                     the rejection can name the instance that started the
+                     work, and that instance is turned off. A new call into
+                     extension code must go through running.run() as well.
+                     Tracing is a best effort (a promise rejected from
+                     outside the extension's calls has no entry, and it was
+                     only run on Node 24), so staying up must never depend
+                     on it. A throw out of an extension's timer or event
+                     handler is still an uncaughtException, and still ends
+                     the process. Both handlers log through redactAll().
+                     The process goes on after flushSync() now, so a
+                     flushSync() that fails must leave a save pending (both
+                     stores schedule one before they rethrow).
                      The promise a disposer returns is not such a promise:
                      the host calls dispose() itself, in runDisposer(), so
                      it handles a throw and a rejection there, logs either,
