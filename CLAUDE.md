@@ -430,6 +430,17 @@ npm test                           # node --test over test/
 - A **corrupt JSON file is backed up, not lost** (`readJsonSafe` renames it
   to a `.corrupt-<timestamp>` sibling and falls back). Keep that behaviour in
   any new file reader.
+- **One card for each session id** (issue #74). An id is on the board or in
+  the archive, never in both. `upsertSession()` is the one place that makes a
+  card, and it looks in the archive before it does: an archived card comes back
+  to Working through `_bringBack()`. Anything new that puts a card on the board
+  must keep that. `getCardAnywhere()` reads the board first, so a second, empty
+  card hides the archived text from `issue notes` and the Issues tab.
+  `mergeDoubledCards()` repairs pairs from an older version, or from a stop
+  between the two file writes. It runs in `startBackground()`, not in the
+  constructor, because an `EADDRINUSE` loser builds a Store too. It puts the
+  archived text above the board card's own, because `_capBody()` trims from the
+  top and only the archived text has a backup.
 - Columns: `DEFAULT_COLUMNS` are reconciled into an existing board on every
   boot, so label/colour changes propagate — but the user's custom columns and
   their chosen order are left alone. `done` stays pinned last.

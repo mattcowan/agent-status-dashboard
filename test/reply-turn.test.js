@@ -148,11 +148,15 @@ test('a Stop the server marks as skipped records nothing, even with a turn on di
   assert.strictEqual(w.board.cards.s1.column, 'needs_input');
 });
 
-test('a reply to an archived session never stamps the archived record', () => {
+// Until issue #74 the archived record stayed in the archive, and this checked
+// that a reply did not stamp it there. The intent is the same: no card in the
+// archive is ever in a turn. The card now comes back to the board instead.
+test('a reply to an archived session leaves no card in a turn in the archive', () => {
   const s = fixture([]);
   s.archive.cards.s1 = card({ column: 'done', archivedAt: '2026-10-02T00:00:00.000Z', archivedFrom: 'task_completed' });
   prompt(s);
-  assert.strictEqual(s.archive.cards.s1.turnAt, null);
+  assert.deepStrictEqual(Object.keys(s.archive.cards), []);
+  assert.ok(s.board.cards.s1.turnAt);
 });
 
 test('Done is never written by the backstop, turn or not', () => {

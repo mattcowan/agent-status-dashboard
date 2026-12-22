@@ -1229,6 +1229,19 @@ data/                board.json, archive.json, settings.json, usage.json,
 
 - **Active** cards live in `data/board.json`; **archived** (dumped) cards move to
   `data/archive.json`. Both are plain JSON you can inspect or back up.
+- A session has one card. When a session whose card is archived gets a new
+  prompt, the card comes back to the board in **Working**, with its headline,
+  description, "where it left off" and your note. A `status.js` command from
+  that session does the same. A command on the skip list does not.
+- An older version could leave a session with a card on the board and a second
+  card in the archive. When the server starts, it makes them one card on the
+  board. It fills the empty fields from the archived card. Where both cards
+  have text, it puts the archived text at the start of the description, below
+  the line "From the archived card". The text of the board card comes after it,
+  below the line "After the session was resumed". Thus, when a later note makes
+  the description too long, the archived text is removed first. Before the
+  change, the server copies `archive.json` to
+  `archive.json.bak-doubled-<time>`.
 - Writes are atomic (temp file + rename) and debounced, and a corrupt file is
   backed up rather than lost.
 
