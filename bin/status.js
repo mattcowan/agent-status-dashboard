@@ -39,6 +39,7 @@
 //   url                  print the dashboard URL
 //   whoami               print the session id the CLI would resolve for this cwd
 
+const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -176,6 +177,16 @@ async function resolveSession(args) {
   return null;
 }
 
+// The id of the card for a folder, for a command that has no session id. The
+// whole path goes into it. This was the first eight bytes of the path, so
+// every folder under C:\Users had one id between them, and a command in one
+// project wrote over the card of another: at first only a card on the board,
+// and since an archived card comes back to its session (issue #74), one in the
+// archive too.
+function folderSessionId(folder) {
+  return 'cwd-' + crypto.createHash('sha256').update(normalizePath(folder)).digest('hex').slice(0, 16);
+}
+
 // Like resolveSession, but if no card exists yet (e.g. a session that started
 // before the hooks were installed, or one invoked via /status), create one so
 // the update has somewhere to land.
@@ -200,7 +211,7 @@ async function resolveOrCreateSession(args) {
   // existing card for this cwd, else create a stable cwd-keyed one.
   const r = await request('GET', '/api/resolve?project=' + encodeURIComponent(process.cwd()));
   if (r.json && r.json.card) return r.json.card.id;
-  const gen = 'cwd-' + Buffer.from(process.cwd()).toString('hex').slice(0, 16);
+  const gen = folderSessionId(process.cwd());
   await request('POST', '/api/cards', { session: gen, project: process.cwd() });
   return gen;
 }

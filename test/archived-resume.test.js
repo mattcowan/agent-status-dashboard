@@ -14,6 +14,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -217,6 +218,59 @@ test('the history and the external edits stay inside their limits', () => {
   assert.deepStrictEqual(c.externalEdits.slice().sort(), ['C:\\a.txt', 'C:\\b.txt', 'C:\\c.txt']);
 });
 
+test('a copy left in the archive by a failed write does not undo a later edit', () => {
+  // board.json was written and archive.json was not, so the old copy is still
+  // there at the next start. The card holds its text already: filling empty
+  // fields from it again would bring back a note the user has cleared.
+  const ways = {
+    merged(s) { s.board.cards.s1 = card({ headline: '', userNote: '' }); s.mergeDoubledCards(); },
+    prompted(s) { s.upsertSession('s1', FOLDER, 'prompt'); },
+    restored(s) { s.restoreCard('s1'); },
+  };
+  for (const [name, bring] of Object.entries(ways)) {
+    const s = fixture();
+    s.archive.cards.s1 = card({ column: 'done', archivedAt: '2026-10-02T00:00:00.000Z', archivedFrom: 'done' });
+    const left = JSON.parse(JSON.stringify(s.archive.cards.s1));
+    bring(s);
+    assert.strictEqual(s.getCard('s1').userNote, 'ask Sam', name);
+    s.updateCard('s1', { userNote: '' });
+    s.updateCard('s1', { body: 'Rewritten.' });
+    s.archive.cards.s1 = JSON.parse(JSON.stringify(left));
+    s.mergeDoubledCards();
+    onlyOnBoard(s, 's1');
+    assert.strictEqual(s.getCard('s1').userNote, '', name + ': the note stays cleared');
+    assert.strictEqual(s.getCard('s1').body, 'Rewritten.', name + ': the text stays as rewritten');
+
+    // Archived again and doubled by an older version: a new pair, not a copy
+    // that was left behind, so its text is merged.
+    s.archive.cards.s1 = Object.assign(left, { archivedAt: '2026-11-05T00:00:00.000Z' });
+    s.mergeDoubledCards();
+    assert.strictEqual(s.getCard('s1').userNote, 'ask Sam', name + ': a later archive entry is merged');
+  }
+});
+
+test('the merge keeps the spaces and empty lines at the ends of a description', () => {
+  // An indented first line is a code block in Markdown.
+  const own = '    npm test\nNew body.\n\n';
+  const s = fixture();
+  s.board.cards.s1 = card({ headline: 'New headline', body: own });
+  s.archive.cards.s1 = card({ body: '    npm start\nOld body.', archivedAt: '2026-10-02T00:00:00.000Z' });
+  s.mergeDoubledCards();
+  const both = s.getCard('s1').body;
+  assert.ok(both.endsWith('\n\nAfter the session was resumed:\n' + own), both);
+  assert.ok(both.includes('\n    npm start\nOld body.'), both);
+
+  // Nothing to add: the description is the same string as before.
+  s.board.cards.s2 = card({ id: 's2', body: own });
+  s.archive.cards.s2 = card({ id: 's2', body: '', archivedAt: '2026-10-02T00:00:00.000Z' });
+  // Only the archived card has one.
+  s.board.cards.s3 = card({ id: 's3', body: '' });
+  s.archive.cards.s3 = card({ id: 's3', body: own, archivedAt: '2026-10-02T00:00:00.000Z' });
+  s.mergeDoubledCards();
+  assert.strictEqual(s.getCard('s2').body, own);
+  assert.strictEqual(s.getCard('s3').body, own);
+});
+
 test('with no pair, nothing is written and no backup is made', () => {
   const s = fixture();
   s.board.cards.s1 = card({});
@@ -238,6 +292,10 @@ test('the archive file is copied first, and a failed copy leaves the pair alone'
     const copies = fs.readdirSync(dir).filter((f) => f.startsWith('archive.json.bak-doubled-'));
     assert.strictEqual(copies.length, 1);
     assert.strictEqual(fs.readFileSync(path.join(dir, copies[0]), 'utf8'), fs.readFileSync(file, 'utf8'));
+    // A file that has gone since the store read it is a copy that failed. Only
+    // a store that touches no file has nothing to copy.
+    assert.strictEqual(s._backupArchive(path.join(dir, 'gone.json')), false);
+    assert.strictEqual(s._backupArchive(), true);
 
     s.board.cards.s1 = card({ headline: 'New headline' });
     s.archive.cards.s1 = card({ archivedAt: '2026-10-02T00:00:00.000Z' });
@@ -270,6 +328,56 @@ function post(port, urlPath, body) {
     req.end(payload);
   });
 }
+
+test('a command with no session id never touches the card of another folder', async () => {
+  // The real command, against a server with stand-in stores. With no session
+  // id the command uses one made from its folder. That id was the first eight
+  // bytes of the path, so all folders under C:\Users had the same one: the
+  // command brought back the archived card of another project and wrote its
+  // own text over it.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'asd-cwd-'));
+  const folder = (name) => { const p = path.join(root, name); fs.mkdirSync(p); return fs.realpathSync(p); };
+  const [one, two, three] = ['one', 'two', 'three'].map(folder);
+  const store = fixture();
+  const app = createServer({
+    store: store, issueStore: new issues.IssueStore(path.join(root, 'issues.json')), settings: settingsLib.createSettingsStore(null),
+    usage: { maybeRefresh() {}, getSnapshot() { return {}; }, async fetchUsage() { return {}; }, MIN_INTERVAL_MS: 300000 },
+    repo: { webUrl: () => null, webUrlAsync: async () => null },
+    skipPrompts: { hasPendingSkip: () => false }, background: false, extensions: false,
+  });
+  try {
+    const port = await new Promise((resolve) => app.listen(0, '127.0.0.1', () => resolve(app.server.address().port)));
+    const env = Object.assign({}, process.env, { PORT: String(port) });
+    delete env.CLAUDE_CODE_SESSION_ID;
+    delete env.CLAUDE_SESSION_ID;
+    const set = (cwd, text) => new Promise((resolve, reject) => {
+      execFile(process.execPath, [path.join(__dirname, '..', 'bin', 'status.js'), 'set', '--headline', text, '--body', text],
+        { cwd: cwd, env: env, timeout: 20000 }, (err) => (err ? reject(err) : resolve()));
+    });
+    const inFolder = (cards, cwd) => Object.values(cards).filter((c) => c.project.toLowerCase() === cwd.toLowerCase());
+
+    await set(one, 'work in one');
+    const [first] = inFolder(store.board.cards, one);
+    store.archiveCard(first.id);
+    await set(two, 'work in two');
+    assert.strictEqual(inFolder(store.archive.cards, one).length, 1, 'the card of the first folder is still archived');
+    assert.strictEqual(inFolder(store.archive.cards, one)[0].body, 'work in one');
+    assert.deepStrictEqual(inFolder(store.board.cards, two).map((c) => c.body), ['work in two']);
+
+    // The same with the other card on the board.
+    await set(three, 'work in three');
+    assert.deepStrictEqual(inFolder(store.board.cards, two).map((c) => c.body), ['work in two']);
+    assert.deepStrictEqual(inFolder(store.board.cards, three).map((c) => c.body), ['work in three']);
+
+    // One folder keeps one id, so its own card does come back.
+    await set(one, 'more work in one');
+    onlyOnBoard(store, first.id);
+    assert.strictEqual(store.getCard(first.id).body, 'more work in one');
+  } finally {
+    await new Promise((resolve) => app.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('through the server: prompt, notes and the skip rules for an archived session', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asd-resume-'));

@@ -440,7 +440,12 @@ npm test                           # node --test over test/
   between the two file writes. It runs in `startBackground()`, not in the
   constructor, because an `EADDRINUSE` loser builds a Store too. It puts the
   archived text above the board card's own, because `_capBody()` trims from the
-  top and only the archived text has a backup.
+  top and only the archived text has a backup. A card that leaves the archive
+  keeps the entry's `archivedAt` in `takenFromArchive`, so an entry that a
+  failed write of `archive.json` left behind is dropped and not merged again.
+  With no session id, `bin/status.js` makes the id from the WHOLE folder path
+  (`folderSessionId()`). An id that two folders can share lets a command in one
+  project bring back and overwrite the card of another.
 - Columns: `DEFAULT_COLUMNS` are reconciled into an existing board on every
   boot, so label/colour changes propagate — but the user's custom columns and
   their chosen order are left alone. `done` stays pinned last.

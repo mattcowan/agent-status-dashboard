@@ -1231,8 +1231,13 @@ data/                board.json, archive.json, settings.json, usage.json,
   `data/archive.json`. Both are plain JSON you can inspect or back up.
 - A session has one card. When a session whose card is archived gets a new
   prompt, the card comes back to the board in **Working**, with its headline,
-  description, "where it left off" and your note. A `status.js` command from
-  that session does the same. A command on the skip list does not.
+  description, "where it left off" and your note. The commands `set`, `note`,
+  `needs-input` and `done-for-review` from that session also bring the card
+  back, and then make their own change. For example, `done-for-review` then
+  moves the card to **Ready for Review**. The commands `end` and `issue` do not
+  bring the card back. A prompt on the skip list does not. If a command creates a
+  card with no session id, the id of that card comes from the full path of the
+  folder, so two folders never have the same card.
 - An older version could leave a session with a card on the board and a second
   card in the archive. When the server starts, it makes them one card on the
   board. It fills the empty fields from the archived card. Where both cards
@@ -1241,7 +1246,10 @@ data/                board.json, archive.json, settings.json, usage.json,
   below the line "After the session was resumed". Thus, when a later note makes
   the description too long, the archived text is removed first. Before the
   change, the server copies `archive.json` to
-  `archive.json.bak-doubled-<time>`.
+  `archive.json.bak-doubled-<time>`. This copy has the text of all the cards
+  that were in the archive. The dashboard does not change it or delete it. If
+  you delete an archived card, its text stays in the copy. Delete the copy when
+  you do not need it.
 - Writes are atomic (temp file + rename) and debounced, and a corrupt file is
   backed up rather than lost.
 
