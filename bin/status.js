@@ -20,6 +20,9 @@
 //   issue set <id> [--status …] [--note "…"] [--file patch.json] [--<field> …]
 //   issue set <id> --triage "dead reporting link"  -> flag for a person; --triage "" clears
 //   issue set <id> --cve-eligible yes|no           -> a CNA would assign a CVE
+//   issue set <id> --add-pr-url "https://…"        -> one more pull request link (#49);
+//                                           --pr-url changes the first link only,
+//                                           --pr-urls "a b" replaces the whole list
 //   issue list [--kind …] [--project owner/repo|slug] [--bounty eligible|maybe|ineligible|none]
 //              [--cve eligible|hunt|unmarked] [--triage]
 //              [--sort updated|severity|bounty] [--json]
@@ -107,11 +110,7 @@ async function ensureServer() {
     // rotate() never throws, so a log problem cannot stop the spawn.
     logRotate.rotate(config.logFile);
     const out = fs.openSync(config.logFile, 'a');
-    const child = spawn(process.execPath, [config.serverPath], {
-      detached: true,
-      windowsHide: true,
-      stdio: ['ignore', out, out],
-    });
+    const child = spawn(process.execPath, [config.serverPath], config.serverSpawnOptions(out));
     child.unref();
   } catch (err) {
     process.stderr.write('[status] could not spawn server: ' + err.message + '\n');
@@ -440,6 +439,10 @@ const ISSUE_FLAG_FIELDS = ['kind', 'title', 'repo', 'repoUrl', 'product', 'slug'
   'severityLevel', 'bounty', 'bountyProgram', 'bountyUrl',
   'class', 'auth', 'cve', 'cveEligible', 'trackingId', 'fixedIn', 'reportedAt', 'deadline', 'status', 'note',
   'draftPath', 'localRepo', 'issueUrl', 'prUrl', 'advisoryUrl', 'channel', 'channelUrl', 'triage', 'id',
+  // The pull request list (issue #49). prUrls is one flag with a space between
+  // the links, because parseArgs() keeps only the last of a repeated flag.
+  // addPrUrl is an instruction to the server, not a stored field.
+  'prUrls', 'addPrUrl',
   // Not a stored field: a role links the calling session to the item in the
   // same write (issue #54). The server refuses it when there is no session.
   'role'];
@@ -490,6 +493,17 @@ function roleLinkMissing(body, issue) {
 
 const ROLE_IGNORED = 'the server did not store the session link (--role). It is probably older than ' +
   'this CLI: restart it (stop the process in data/server.pid, then run ensure-server).';
+
+// The same check for the pull request list (issue #49), for the same reason: a
+// server from before the list drops prUrls and addPrUrl and answers 200. Every
+// item with a link has a prUrls list on a server that knows the key.
+function prUrlsIgnored(body, issue) {
+  const sent = [body && body.prUrls, body && body.addPrUrl].some((v) => v && v.length);
+  return sent && !(issue && Array.isArray(issue.prUrls));
+}
+
+const PR_URLS_IGNORED = 'the server did not store the pull request links (--pr-urls, --add-pr-url). It is ' +
+  'probably older than this CLI: restart it (stop the process in data/server.pid, then run ensure-server).';
 
 // The same three choices as the tab's CVE filter, as a filter callback, or
 // null for anything else. "hunt" is the working list: marked eligible and no
@@ -548,6 +562,10 @@ async function issueCommand() {
           failed++;
           process.stderr.write('[status] ' + r.json.issue.id + ': ' + ROLE_IGNORED + '\n');
         }
+        if (prUrlsIgnored(body, r.json.issue)) {
+          failed++;
+          process.stderr.write('[status] ' + r.json.issue.id + ': ' + PR_URLS_IGNORED + '\n');
+        }
       } else {
         failed++;
         const title = item && item.title ? ' "' + String(item.title).slice(0, 60) + '"' : '';
@@ -572,6 +590,7 @@ async function issueCommand() {
     if (!r.ok) fail('not changed: ' + ((r.json && r.json.error) || ('HTTP ' + r.status)));
     process.stdout.write('[status] ' + (r.json.unchanged ? 'no change to ' : 'updated ') + id + ' (' + r.json.issue.status + ')\n');
     if (roleLinkMissing(body, r.json.issue)) fail(id + ': ' + ROLE_IGNORED);
+    if (prUrlsIgnored(body, r.json.issue)) fail(id + ': ' + PR_URLS_IGNORED);
     process.exit(0);
   }
 

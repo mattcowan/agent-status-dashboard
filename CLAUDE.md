@@ -186,6 +186,22 @@ lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
                      load, field-by-field revalidation on load like
                      project-meta's loadEntry. The status table per kind lives
                      here only and travels to the browser in GET /api/issues.
+                     Pull request links (issue #49): `prUrls` is the list and
+                     `prUrl` is always prUrls[0]. BOTH are stored, and only
+                     setPrUrls() writes them; neither is in FIELDS, so do not
+                     add one there. prUrl must stay in every answer: the page,
+                     the CLI, extensions and sessions' own scripts read it,
+                     and an older server over the same file knows only it.
+                     patchPrUrls() holds the write rules: prUrls replaces the
+                     list, prUrl alone changes the FIRST link (it moves one
+                     that is in the list to the front, and never drops the
+                     others), addPrUrl appends and is not stored, and a prUrl
+                     that is not in a prUrls sent with it is refused.
+                     loadPrUrls() reads an item with only prUrl as a list of
+                     one and never loses a link the two keys disagree on.
+                     Every link goes through cleanUrl(), in a patch and on
+                     load. The page reads the list with issuePrUrls(), which
+                     falls back to prUrl under an older server.
                      Two invariants: every href the tab renders is http(s)
                      (validated URLs, or GitHub URLs built from a REPO_SHAPE-
                      checked owner/repo with every other part encoded), and a
@@ -387,8 +403,10 @@ Claude Code hook ──► bin/status.js <subcmd> ──► HTTP POST ──► 
 ```
 
 `bin/status.js` calls `ensureServer()` before most requests, which
-health-checks `/api/health` and spawns `server.js` detached if it is down. There
-are two deliberate exceptions:
+health-checks `/api/health` and spawns `server.js` detached if it is down, in
+the dashboard's own folder and never the caller's
+(`config.serverSpawnOptions()` has the two reasons). There are two deliberate
+exceptions:
 
 - The skip-listed branch of `hook-user-prompt`: a session that only ever runs
   `/git-commit-message` must not start the dashboard at all, so that path does
@@ -594,7 +612,8 @@ One file, no framework, no build. Conventions in force:
   stylesheet) for each running extension, after everything else at boot and
   never awaited: the board draws and polls whatever an extension does. The
   hooks follow the re-render rule above by construction, in two kinds:
-  - *inside* the core's render (`cardBadge`, `issueSection`): the hook
+  - *inside* the core's render (`cardBadge`; `issueBadge` on the closed row of
+    an item, inside its `<summary>`; `issueSection` in the open item): the hook
     returns a node and the core places it during the render, because a node
     added from outside would be gone at the next poll. They run through
     `extNodes()`, which removes a hook that throws, so one bad extension

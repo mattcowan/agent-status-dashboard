@@ -492,8 +492,9 @@
           <input type="text" id="issueEditIssueUrl" inputmode="url" maxlength="500" autocomplete="off" spellcheck="false">
         </div>
         <div class="pe-field">
-          <label for="issueEditPrUrl">Pull request link</label>
-          <input type="text" id="issueEditPrUrl" inputmode="url" maxlength="500" autocomplete="off" spellcheck="false">
+          <label for="issueEditPrUrls">Pull request links</label>
+          <textarea id="issueEditPrUrls" rows="2" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="issueEditPrUrlsHint"></textarea>
+          <p class="pe-hint" id="issueEditPrUrlsHint">One link on each line.</p>
         </div>
         <div class="pe-field">
           <label for="issueEditAdvisoryUrl">Report or advisory link</label>

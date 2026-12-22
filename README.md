@@ -173,6 +173,7 @@ and security reports. See [The Issues view](#the-issues-view).
 ```sh
 node bin/status.js issue add --file item.json      # one item, or a JSON array
 node bin/status.js issue set gb-combobox-enter --status pr-open --pr-url "https://…"
+node bin/status.js issue set gb-combobox-enter --add-pr-url "https://…"   # one more
 node bin/status.js issue list [--kind bug|upstream|security] [--json]
 node bin/status.js issue list --sort severity      # or bounty; the default is updated
 node bin/status.js issue list --project searchwp --bounty eligible
@@ -903,6 +904,7 @@ because shell quoting changes line breaks and quotes. Keys can be camelCase
 | `cveEligible` | `true` when a CNA (such as Wordfence, Patchstack, WPScan or GitHub) would assign a CVE to the find. The words `yes` and `no` also work. `no` or `false` clears the field. Any other value is an error. |
 | `triage` | One line, 500 characters at most, that says why the item needs a person to look again. Any text marks the item. An empty value clears the mark. |
 | `repoUrl`, `channelUrl`, `issueUrl`, `prUrl`, `advisoryUrl` | Links. Each must start with `http://` or `https://` and must not hold a user name or token. |
+| `prUrls` | A list of pull request links, 20 at most. `prUrl` is the first link of the list. See [Pull request links](#pull-request-links). |
 | `product`, `foundIn`, `versions`, `severity`, `class`, `auth`, `cve`, `trackingId`, `fixedIn` | One-line facts. |
 | `reportedAt`, `deadline` | Dates, such as `2026-12-02`. |
 | `summary`, `impact`, `steps`, `expected`, `actual`, `evidence`, `verification`, `search`, `fix`, `workaround`, `localMitigation`, `channel`, `poc`, `notes` | Text. Line breaks are kept, and links in the text can be selected. |
@@ -933,6 +935,32 @@ yet, and `--cve unmarked` shows the others. In the list, the title of a marked
 item starts with `⚑`.
 
 There is no `issue delete`. Only you can delete an item, from the tab.
+
+### Pull request links
+
+An item can have more than one pull request, for example a fix and a
+follow-up. The item keeps them in `prUrls`, in order. `prUrl` is always the
+first link of that list. An item from an older version has only `prUrl`. The
+dashboard reads it as a list with one link.
+
+```sh
+node bin/status.js issue set example-item --add-pr-url "https://…"    # add one link
+node bin/status.js issue set example-item --pr-url "https://…"        # change the first link
+node bin/status.js issue set example-item --pr-urls "https://… https://…"  # replace the list
+node bin/status.js issue set example-item --pr-urls ""                # remove all links
+```
+
+- `--add-pr-url` puts the link at the end. If the item has the link already,
+  nothing changes.
+- `--pr-url` changes only the first link. The other links stay. If the link is
+  in the list already, it moves to the front. An empty value removes the first
+  link.
+- `--pr-urls` takes links with a space between them. In a JSON file, `prUrls`
+  can be a list.
+- If you send `prUrl` and `prUrls` together, `prUrl` must be one of the links
+  in `prUrls`. It becomes the first link.
+- A link that is in the list two times is kept one time.
+- A bad link, or a list with more than 20 links, stops the change.
 
 ### Sessions on an item
 
@@ -977,7 +1005,8 @@ In the list, select a row to open it. The row shows the kind, the
 title, the status, the severity level, the bug bounty state and the
 repository. A row also shows **⚑ Needs triage** when `triage` is set, and
 **CVE eligible** when `cveEligible` is set and `cve` is empty. When `cve` is
-set, the row shows the CVE id. An open item shows:
+set, the row shows the CVE id. When the item has pull request links, the row
+shows how many, such as **2 PRs**. An open item shows:
 
 - **⚑ Needs triage** and the reason, when `triage` is set.
 - **Actions.** For a bug or an upstream bug:
@@ -987,6 +1016,9 @@ set, the row shows the CVE id. An open item shows:
     copy the text with **Copy issue text**.
   - **Open pull request page** opens the compare page for the fix branch, when
     `prDraft` has `base` and `branch`. The branch must be pushed first.
+  - **Open pull request** opens a pull request that the item links to, and
+    replaces **Open pull request page**. With more than one link, there is one
+    button for each, and its name has the number.
   - For a security report: **Open reporting channel**, **Private advisory
     form** (on GitHub, only when the repository accepts private reports) and
     **Copy report text**. A security report never gets a link that puts its
@@ -1019,7 +1051,7 @@ paths and local workarounds. Read the text before you paste it.
 **Edit** opens a form in five groups: **Item** (title, status, severity, the
 triage mark), **Where** (repository, slug), **Reporting** (reporting channel
 and its link, bug bounty, **CVE eligible**, CVE id, fixed version), **Links**
-(issue, pull request, advisory) and **Notes**. **Save** and **Cancel** stay at
+(issue, pull requests, advisory) and **Notes**. **Save** and **Cancel** stay at
 the bottom of the form while it scrolls. To close the form without a save,
 select **×**, select **Cancel**, or push Escape. The project editor and
 **⚙ Settings** also have a **×** button.
@@ -1293,13 +1325,14 @@ Dashboard.extend('<name>', (api) => {
 | `api.addTab({ id, label, render, onShow })` | Adds a tab. `render(panel)` runs one time. `onShow()` runs each time the tab opens. Returns `{ panel, setCount(n), show() }`. |
 | `api.addPanel({ id, label, title, render, onOpen, onClose })` | Adds a panel at the right side, with a button in the top bar. `render(body)` runs one time. Returns `{ body, open(), close(), isOpen() }`. |
 | `api.cardBadge(fn)` | `fn({ card, archived })` returns an element for the badge row of a card, or nothing. |
+| `api.issueBadge(fn)` | `fn({ issue })` returns an element for the closed row of an item, or nothing. The row is one control, so do not put a button or a link in the element. |
 | `api.issueSection(fn)` | `fn({ issue })` returns an element for an open item, or nothing. |
 | `api.onRefresh(fn)` | `fn()` runs after each refresh of the board. |
 | `api.settingsSection({ title, render, save })` | Adds a group to **⚙ Settings**. `render(box)` runs each time the dialog opens. `save()` runs on **Save**. It returns nothing, or a sentence that says why the save failed. The page does not call `save()` for an extension that the user turns off in the same save. |
 
 These rules apply:
 
-- The page draws the board again every few seconds, and the function of `cardBadge` runs each time for each card. The function of `issueSection` runs each time the page draws the Issues list. Make these functions fast. Do not wait for a request in them.
+- The page draws the board again every few seconds, and the function of `cardBadge` runs each time for each card. The functions of `issueBadge` and `issueSection` run each time the page draws the Issues list. Make these functions fast. Do not wait for a request in them. If one of them throws, the page removes it and draws the rest.
 - A tab and a panel keep their content. The page does not draw them again.
 - The page allows only scripts from the dashboard itself. Do not use inline script, an `onclick` attribute, or a file from a different site.
 - A panel stays open while you use the board. **Esc** in the panel closes it. On a window of 900 pixels or narrower, the panel covers the page, and you cannot use the page until you close the panel.
