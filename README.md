@@ -1393,6 +1393,30 @@ data/                board.json, archive.json, settings.json, usage.json,
 
 - **Active** cards live in `data/board.json`; **archived** (dumped) cards move to
   `data/archive.json`. Both are plain JSON you can inspect or back up.
+- A session has one card. When a session whose card is archived gets a new
+  prompt, the card comes back to the board in **Working**, with its headline,
+  description, "where it left off" and your note. The commands `set`, `note`,
+  `needs-input` and `done-for-review` from that session also bring the card
+  back, and then make their own change. For example, `done-for-review` then
+  moves the card to **Ready for Review**. The commands `end` and `issue` do not
+  bring the card back. A prompt on the skip list does not. If a command creates a
+  card with no session id, the id of that card comes from the full path of the
+  folder, so two folders never have the same card.
+- An older version could leave a session with a card on the board and a second
+  card in the archive. When the server starts, it makes them one card on the
+  board. It fills the empty fields from the archived card. Where both cards
+  have text, it puts the archived text at the start of the description, below
+  the line "From the archived card". The text of the board card comes after it,
+  below the line "After the session was resumed". Thus, when a later note makes
+  the description too long, the archived text is removed first. Before the
+  change, the server copies `archive.json` to
+  `archive.json.bak-doubled-<time>`. This copy has the text of all the cards
+  that were in the archive. The dashboard does not change it or delete it. If
+  you delete an archived card, its text stays in the copy. Delete the copy when
+  you do not need it.
+- In an older version, a command with no session id could give the cards of two
+  folders the same id. The server does not join such cards. The archived card
+  stays in the archive with a new id.
 - Writes are atomic (temp file + rename) and debounced, and a corrupt file is
   backed up rather than lost.
 
@@ -1417,6 +1441,9 @@ these limits:
   "where it left off" value must be text.
 - A card from an older board file loads with all of its fields. Its history
   and its list of edited files become shorter at the next change of that list.
+- When the server makes one card of two, it does not cut the text. The
+  description can then be longer than the limit until the next note or the next
+  change of the description.
 - Each hook reads the transcript one time, from the end. It stops when it has
   the data that it needs. Thus a hook usually reads only the last part of a
   long transcript.

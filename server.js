@@ -564,7 +564,12 @@ async function handleApi(req, res, pathname, query) {
     // Read before the upsert: skippedBefore only means something on the POST
     // that actually mints the card. On an existing card it would be reporting a
     // mid-session /git-commit-message, which is routine and not worth flagging.
-    const isNew = !store.getCard(body.session);
+    //
+    // "New" means no card anywhere. A card in the archive comes back with this
+    // POST (issue #74), and it is not a new one: the note about commands run
+    // before the first real prompt is about a card's birth.
+    const isNew = !store.getCardAnywhere(body.session);
+    const onBoard = !!store.getCard(body.session);
     // A session whose only prompts so far were skip-listed bookkeeping
     // commands (/git-review, /git-commit-message — see lib/skip-prompts.js)
     // must not get a card just because this POST came from bin/status.js's
@@ -575,7 +580,9 @@ async function handleApi(req, res, pathname, query) {
     // client-side), and takeRecord()'s marker deletion is best-effort — a
     // transient unlink failure could otherwise leave the marker on disk and
     // cause this check to wrongly suppress a legitimate prompt-driven card.
-    if (isNew && body.source !== 'prompt' && skipPrompts.hasPendingSkip(body.session)) {
+    // It asks about the board, not `isNew`: a bookkeeping command must not
+    // bring a card back from the archive either.
+    if (!onBoard && body.source !== 'prompt' && skipPrompts.hasPendingSkip(body.session)) {
       return sendJson(res, 200, { card: null, suppressed: true });
     }
     // Every card's link is filled in the background, a new card's included.
@@ -1194,6 +1201,13 @@ function createServer(opts) {
 // project.
 function startBackground() {
   const gen = generation;
+  // First, and before any request is read: one card for each session id (issue
+  // #74). Here and not in the Store's constructor, because an instance that
+  // loses the port race builds a Store too and must not touch the files.
+  try { store.mergeDoubledCards(); } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[server] doubled cards were not merged: ' + ((err && err.message) || err));
+  }
   setImmediate(() => { if (gen === generation) backfillRepoUrls(); });
   setImmediate(() => { if (gen === generation) drainPendingEnds(); });
   applyUsagePollTimer();

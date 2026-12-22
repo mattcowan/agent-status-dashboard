@@ -99,13 +99,19 @@ test('done and custom columns are the user\'s and stay put', () => {
   }
 });
 
-test('an archived record is left byte for byte as it was', () => {
-  const archived = card({ column: 'needs_input', archivedAt: '2026-10-02T00:00:00.000Z', archivedFrom: 'needs_input' });
+// This pinned "left byte for byte as it was" until issue #74. The intent is the
+// same, a prompt must not damage an archived card's text; what moved is where
+// the card is afterward: on the board, not in the archive beside a new empty
+// card. test/archived-resume.test.js has the rest.
+test('an archived card keeps its text when a prompt brings it back', () => {
+  const archived = card({ column: 'done', archivedAt: '2026-10-02T00:00:00.000Z', archivedFrom: 'needs_input' });
   const s = fixture([]);
   s.archive.cards.s1 = archived;
-  const snap = JSON.stringify(archived);
-  s.upsertSession('s1', 'C:\\Sites\\alpha', 'prompt');
-  assert.strictEqual(JSON.stringify(s.archive.cards.s1), snap);
+  const text = (c) => JSON.stringify([c.headline, c.body, c.leftOff, c.userNote]);
+  const snap = text(archived);
+  const r = s.upsertSession('s1', 'C:\\Sites\\alpha', 'prompt');
+  assert.strictEqual(text(r), snap);
+  assert.deepStrictEqual(Object.keys(s.archive.cards), []);
 });
 
 test('an ended session resumed from Needs Input goes to Working', () => {

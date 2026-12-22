@@ -57,7 +57,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const config = require('../lib/config');
-const { normalizePath } = require('../lib/store');
+const { normalizePath, folderSessionId } = require('../lib/store');
 const transcript = require('../lib/transcript');
 const skipPrompts = require('../lib/skip-prompts');
 const pendingEnds = require('../lib/pending-ends');
@@ -208,7 +208,7 @@ async function resolveOrCreateSession(args) {
   // existing card for this cwd, else create a stable cwd-keyed one.
   const r = await request('GET', '/api/resolve?project=' + encodeURIComponent(process.cwd()));
   if (r.json && r.json.card) return r.json.card.id;
-  const gen = 'cwd-' + Buffer.from(process.cwd()).toString('hex').slice(0, 16);
+  const gen = folderSessionId(process.cwd());
   await request('POST', '/api/cards', { session: gen, project: process.cwd() });
   return gen;
 }
