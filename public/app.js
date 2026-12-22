@@ -92,11 +92,11 @@ const ext = {
   allowed: new Set(),   // names GET /api/extensions said are on, with page files
   started: new Set(),   // names whose Dashboard.extend() ran, so it runs once
   titles: {},           // name -> the title its extension.json gives
-  // Each hook is { name, fn }. cardBadge and issueSection return a DOM node
-  // (or nothing) and run INSIDE the core's render, which is the only way a
-  // node an extension adds can survive it: render() rebuilds the board on
-  // every poll, and a node added from outside would be gone at the next one.
-  hooks: { cardBadge: [], issueSection: [], refresh: [] },
+  // Each hook is { name, fn }. cardBadge, issueBadge and issueSection return a
+  // DOM node (or nothing) and run INSIDE the core's render, which is the only
+  // way a node an extension adds can survive it: render() rebuilds the board
+  // on every poll, and a node added from outside would be gone at the next one.
+  hooks: { cardBadge: [], issueBadge: [], issueSection: [], refresh: [] },
   settings: [],         // { name, title, render(box), save() } sections for ⚙ Settings
   panels: [],           // side panels: { key, button, aside, onOpen, onClose }
   openPanel: '',        // key of the panel that is open, '' for none (persisted)
@@ -1787,6 +1787,26 @@ function compareUrl(i) {
   return withBody.length <= GH_MAX_URL ? { url: withBody, fits: true } : { url: url, fits: !p.body };
 }
 
+// The pull request links of an item (issue #49). The server sends the list on
+// every item that has a link; an older server, still running under this page,
+// sends prUrl alone.
+function issuePrUrls(i) {
+  return Array.isArray(i.prUrls) ? i.prUrls : i.prUrl ? [i.prUrl] : [];
+}
+
+// What the button for link `n` of `total` says. With more than one, each needs
+// a name of its own, or a screen reader's list of links holds the same words
+// several times (WCAG 2.4.4). The number is what a person knows a pull request
+// by; the repository goes with it when it is not the item's own, because #12
+// there is not #12 here.
+function prLinkLabel(i, url, n, total) {
+  if (total === 1) return 'Open pull request ↗';
+  const m = String(url).match(/^https?:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i);
+  if (!m) return 'Open pull request ' + (n + 1) + ' of ' + total + ' ↗';
+  const own = String(i.repo || '').toLowerCase() === m[1].toLowerCase();
+  return 'Open pull request ' + (own ? '' : m[1]) + '#' + m[2] + ' ↗';
+}
+
 function issueActions(i) {
   const k = (s) => s + ':' + i.id;
   const out = [];
@@ -1808,8 +1828,9 @@ function issueActions(i) {
     }
     const text = upstreamIssueText(i);
     if (text) out.push(copyButton('Copy issue text', text, k('copyiss'), 'Issue text'));
-    if (i.prUrl) out.push(linkButton('Open pull request ↗', i.prUrl, k('pr')));
-    else {
+    const prs = issuePrUrls(i);
+    prs.forEach((url, n) => out.push(linkButton(prLinkLabel(i, url, n, prs.length), url, k('pr' + (n || '')))));
+    if (!prs.length) {
       const c = compareUrl(i);
       if (c) out.push(linkButton(c.fits ? 'Open pull request page ↗' : 'Open pull request page (no description) ↗', c.url, k('cmp'),
         'Opens GitHub\'s compare page for the fix branch. The branch must be pushed first.'));
@@ -2158,7 +2179,10 @@ function issueNode(i) {
       cve,
       where ? badge('', [where]) : null,
       i.issueUrl ? badge('', ['issue filed']) : null,
-      i.prUrl ? badge('', ['PR open']) : null,
+      // How many, not "PR open": the core does not know the state of a pull
+      // request, and the words stayed on an item whose fix was merged.
+      issuePrUrls(i).length ? badge('', [plural(issuePrUrls(i).length, 'PR')]) : null,
+      ...extNodes('issueBadge', { issue: i }),
       el('span', { class: 'issue-age' }, ['updated ' + relTime(i.updatedAt)]),
     ]),
   ]));
@@ -2237,7 +2261,7 @@ function openIssueEdit(i) {
   set('issueEditCve', i.cve);
   set('issueEditFixedIn', i.fixedIn);
   set('issueEditIssueUrl', i.issueUrl);
-  set('issueEditPrUrl', i.prUrl);
+  set('issueEditPrUrls', issuePrUrls(i).join('\n'));
   set('issueEditAdvisoryUrl', i.advisoryUrl);
   set('issueEditNotes', i.notes);
   set('issueEditPrompt', i.starterPrompt);
@@ -2268,7 +2292,7 @@ function readIssueForm() {
     bountyProgram: v('issueEditBountyProgram'), bountyUrl: v('issueEditBountyUrl'),
     cveEligible: document.getElementById('issueEditCveEligible').checked,
     cve: v('issueEditCve'), fixedIn: v('issueEditFixedIn'),
-    issueUrl: v('issueEditIssueUrl'), prUrl: v('issueEditPrUrl'), advisoryUrl: v('issueEditAdvisoryUrl'),
+    issueUrl: v('issueEditIssueUrl'), prUrls: v('issueEditPrUrls'), advisoryUrl: v('issueEditAdvisoryUrl'),
     notes: v('issueEditNotes'), starterPrompt: v('issueEditPrompt'),
   };
 }
@@ -2318,7 +2342,7 @@ async function saveIssueEdit(e) {
       : /channelUrl/.test(msg) ? 'issueEditChannelUrl' : /^channel/.test(msg) ? 'issueEditChannel'
       : /^cveEligible/.test(msg) ? 'issueEditCveEligible' : /^cve/.test(msg) ? 'issueEditCve'
       : /^fixedIn/.test(msg) ? 'issueEditFixedIn'
-      : /issueUrl/.test(msg) ? 'issueEditIssueUrl' : /prUrl/.test(msg) ? 'issueEditPrUrl'
+      : /issueUrl/.test(msg) ? 'issueEditIssueUrl' : /prUrl|pull request link/i.test(msg) ? 'issueEditPrUrls'
       : /advisoryUrl/.test(msg) ? 'issueEditAdvisoryUrl' : /^status/.test(msg) ? 'issueEditStatus' : null;
     if (target) document.getElementById(target).focus();
     return;
@@ -4679,8 +4703,9 @@ notifyEl.addEventListener('change', async (e) => {
 //   Dashboard.extend('<name>', (api) => { … });
 //
 // and does everything through `api`. The hooks that put something INSIDE the
-// board or an issue item (cardBadge, issueSection) return nodes that the core
-// places while it renders; the hooks that add something BESIDE them (a tab, a
+// board or an issue item (cardBadge, issueBadge on the closed row,
+// issueSection in the open item) return nodes that the core places while it
+// renders; the hooks that add something BESIDE them (a tab, a
 // side panel, a group in ⚙ Settings) get an element of their own that the
 // core never rebuilds. That split is what the re-render rule in CLAUDE.md
 // comes to for an extension: it never has to fight render() for a node.
@@ -4944,6 +4969,7 @@ function extensionApi(name) {
     addTab(opts) { return addExtensionTab(name, opts); },
     addPanel(opts) { return addSidePanel(name, opts); },
     cardBadge: hook('cardBadge'),
+    issueBadge: hook('issueBadge'),
     issueSection: hook('issueSection'),
     onRefresh: hook('refresh'),
     // A group in ⚙ Settings: render(box) runs each time the dialog opens, and
@@ -4964,7 +4990,8 @@ window.Dashboard = {
   extend(name, setup) {
     if (!ext.allowed.has(name) || ext.started.has(name) || typeof setup !== 'function') return;
     ext.started.add(name);
-    const before = ext.hooks.cardBadge.length + ext.hooks.issueSection.length;
+    const drawn = () => ext.hooks.cardBadge.length + ext.hooks.issueBadge.length + ext.hooks.issueSection.length;
+    const before = drawn();
     try { setup(extensionApi(name)); } catch (err) {
       // eslint-disable-next-line no-console
       console.error('[extension ' + name + '] did not start.', err);
@@ -4972,7 +4999,7 @@ window.Dashboard = {
     // The board was drawn before this script loaded. If the extension added a
     // badge or a section, draw again now, or its first badges would wait for
     // the next poll (up to 15 seconds).
-    if (ext.hooks.cardBadge.length + ext.hooks.issueSection.length !== before) redrawForExtensions();
+    if (drawn() !== before) redrawForExtensions();
   },
 };
 
