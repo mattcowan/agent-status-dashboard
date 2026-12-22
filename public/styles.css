@@ -1175,6 +1175,15 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
   background: var(--panel);
   border-top: 1px solid var(--border);
 }
+/* The Settings dialog's error is in the bar, on a line of its own over the
+   buttons. No row gap, so an empty one takes no room. */
+.project-edit .pe-actions.with-error { flex-wrap: wrap; gap: 0 8px; }
+.pe-actions .pe-error { flex: 1 0 100%; overflow-wrap: anywhere; }
+/* In a very low window (a high zoom) the bar with a long message would cover
+   most of the form, so it goes back to the end of it. Save is there too. */
+@media (max-height: 480px) {
+  .project-edit .pe-actions.with-error { position: static; }
+}
 
 /* Visually hidden but read aloud — used for the table's <caption>. */
 .visually-hidden {
@@ -1265,6 +1274,11 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
 
 .issue-body { padding: 4px 14px 14px; border-top: 1px solid var(--border); }
 .issue-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+/* The message that outlives a page load (issue #79). The border and the words
+   carry it; the color is only extra. */
+.page-notice { gap: 12px; border-left: 4px solid var(--warn-text); padding-left: 10px; }
+.page-notice p { margin: 0; flex: 1 1 260px; font-size: 13px; color: var(--warn-text); overflow-wrap: anywhere; }
+
 /* A link that looks like the small buttons beside it: it navigates, so it is
    an <a>, but it sits in a row of actions and should read as one of them. */
 a.btn-link {

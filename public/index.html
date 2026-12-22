@@ -156,6 +156,14 @@
            screen reader would otherwise hear nothing at all. -->
       <span class="refresh-note filter-note" id="bulkNote" role="status" aria-live="polite"></span>
     </div>
+
+    <!-- A message that has to outlive the page load that follows it (issue
+         #79; showPageNotice() in app.js). It stays until the user closes it.
+         The alert is the text alone, so the button is not read as part of it. -->
+    <div class="toolbar page-notice hidden" id="pageNotice">
+      <p id="pageNoticeText" role="alert"></p>
+      <button type="button" class="small" id="pageNoticeClose">Close message</button>
+    </div>
   </header>
 
   <div id="usageStrip" class="usage-strip hidden"></div>
@@ -589,9 +597,11 @@
 
       <!-- Same alert region as the project editor's: a failed save must be
            heard while focus stays on Save. -->
-      <p class="pe-error" id="settingsError" role="alert"></p>
-
-      <div class="pe-actions">
+      <!-- The message is inside the bar that stays in view. Above it, at the end
+           of a form taller than the window, a Save that did not work showed
+           nothing at all unless the user had scrolled down first. -->
+      <div class="pe-actions with-error">
+        <p class="pe-error" id="settingsError" role="alert"></p>
         <button type="button" id="settingsCancel">Cancel</button>
         <button type="submit" class="primary" id="settingsSave">Save</button>
       </div>

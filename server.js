@@ -36,7 +36,7 @@ let store = null;        // the board (lib/store.js)
 // The Issues tab's own store (issue #48), in data/issues.json. Separate from
 // the board on purpose; see the header of lib/issues.js.
 let issueStore = null;
-let settings = null;     // { getSettings, updateSettings } (lib/settings.js)
+let settings = null;     // { getSettings, updateSettings, saveError } (lib/settings.js)
 let usage = null;        // lib/usage.js
 let repo = null;         // lib/repo.js
 let skipPrompts = null;  // lib/skip-prompts.js
@@ -707,6 +707,9 @@ async function handleApi(req, res, pathname, query) {
       body.extensions = next;
     }
     const merged = settings.updateSettings(body);
+    // Read now, before anything below can save again. Optional, so that a
+    // stand-in store with the two older methods still works.
+    const saveError = typeof settings.saveError === 'function' ? settings.saveError() : null;
     // Load what was just turned on and unload what was turned off, now. The
     // page reloads itself after such a save to pick up or drop the page files.
     extensions.sync();
@@ -717,7 +720,13 @@ async function handleApi(req, res, pathname, query) {
     // Open boards redraw their keep-awake marks. The settings are not part
     // of the store, so no store 'change' fires for them on its own.
     sseBroadcast('event: changed\ndata: {}\n\n');
-    return sendJson(res, 200, merged);
+    // The settings are in effect, but they are not in the file and will be gone
+    // at the next start (issue #79). Still a 200 with the settings where they
+    // always were: the save did happen, and Hibearnate's tray menu, which
+    // reads hibearnate.columns from this answer, must not show it as refused.
+    // The added field is there only when the write failed. It cannot be saved
+    // by a client that posts the answer back: merge() keeps known keys only.
+    return sendJson(res, 200, saveError ? Object.assign({}, merged, { saveError: saveError }) : merged);
   }
 
   // Column management
@@ -1051,8 +1060,8 @@ let generation = 0;
 //
 //   store        a Store (lib/store.js)
 //   issueStore   an IssueStore (lib/issues.js)
-//   settings     { getSettings, updateSettings } (lib/settings.js; a test
-//                passes settingsLib.createSettingsStore(null), which never
+//   settings     { getSettings, updateSettings, saveError } (lib/settings.js;
+//                saveError may be left out; a test passes settingsLib.createSettingsStore(null), which never
 //                touches the disk)
 //   usage        { maybeRefresh, getSnapshot, fetchUsage, MIN_INTERVAL_MS }
 //   repo         { webUrl, webUrlAsync }
