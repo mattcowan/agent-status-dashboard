@@ -202,6 +202,38 @@ lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
                      folder, branch, card text for `issue notes`) is in
                      server.js, so this file still never imports the board
                      store.
+lib/search.js        `status.js search` and GET /api/search (issue #69): pure
+                     functions over plain data that server.js takes from both
+                     stores. It holds no state and no index: a search over
+                     1000 cards with 20,000-character bodies and 500 items
+                     holds the thread for about 0.1 s, less than one
+                     GET /api/board on the same data. Rules to keep:
+                       * the scope never widens by itself. No folder and no
+                         all=1 is a 400, and search() given neither matches
+                         nothing. A sub-folder, a parent and a worktree are
+                         other projects (normalizePath() equality); the CLI
+                         OFFERS a parent folder that has sessions and does
+                         not search it, because a parent is often a folder
+                         full of unrelated projects;
+                       * an item is in a project when a linked session's card
+                         is in the folder, its localRepo is the folder, or
+                         its repo is the folder's GitHub repository, taken
+                         from the project row (so the user's edited link
+                         wins). Never a git call here;
+                       * a new text field in FIELDS (lib/issues.js) is
+                         searched with no change here. History lines are
+                         not, except the note in them: historyNote() in
+                         lib/issues.js strips the words the store writes, so
+                         a new kind of history line needs a look there;
+                       * results include security items. An extension api
+                         call built on this must hide them, and the cards of
+                         their sessions, without the readSecurity grant;
+                       * the command creates no card and touches no clock. It
+                         learns the caller's folder from GET
+                         /api/resolve?session=, never from
+                         resolveOrCreateSession(). It has its own flag parser
+                         (searchArgs()): parseArgs() would read the word
+                         after --all as its value.
 lib/extensions.js    the extension host (issue #68). An extension is a folder
                      under extensions/ (extension.json, server.js, client.js,
                      client.css, all optional but one of the two .js files).
@@ -305,8 +337,8 @@ lib/extensions.js    the extension host (issue #68). An extension is a folder
                      (the "." separator cannot appear in a name or a key, so
                      two extensions' files cannot collide).
 bin/status.js        the one CLI: hook subcommands, Claude subcommands,
-                     `issue` (the Issues tab), ensure-server, session
-                     resolution
+                     `issue` (the Issues tab), `search`, ensure-server,
+                     session resolution
 public/index.html    markup for all three views (board/projects/archive)
 public/app.js        the entire front end. No framework, no build — and the
                      largest file in the repo, so it is worth grepping for the
@@ -388,6 +420,12 @@ npm test                           # node --test over test/
   property in any new suite. The option covers `Store` only: `lib/settings.js`,
   `lib/pending-ends.js` and `lib/skip-prompts.js` have their own `data/` paths,
   so a suite that uses them must point them at a temp folder or a stand-in.
+- **A test of a CLI subcommand must not spawn `bin/status.js`.** Almost every
+  subcommand calls `ensureServer()`, and a health check that times out on a
+  busy machine would then start a real server on the user's `data/`. Split
+  the command as `search` is split: `runSearch()` does the requests and
+  returns the text, `searchCommand()` starts the server, prints and exits.
+  `test/search.test.js` calls the first with `PORT` set to its own server.
 - **Route tests** go through `createServer()` from `server.js`:
   `test/server-routes.test.js` is the pattern. Requiring `server.js` starts
   nothing; `node server.js` runs `main()` only because it is the entry point

@@ -181,11 +181,73 @@ node bin/status.js issue prompt gb-combobox-enter  # the starter prompt only
 node bin/status.js issue statuses                  # the status keys per kind
 ```
 
+**`search`** finds earlier work on the same subject. It prints the cards, the
+issue items and the projects that contain all the words you give.
+
+```sh
+node bin/status.js search "upload limit"           # in the project of this session
+node bin/status.js search upload limit --all       # in every project
+node bin/status.js search upload --project "C:\work\my-plugin"
+node bin/status.js search upload --kind card       # or issue, or project
+node bin/status.js search upload --limit 50        # the default is 20, the maximum is 500
+node bin/status.js search upload --json
+```
+
+Each result is one line. The columns are the kind, the id, the date, the state,
+the folder and the title, with a tab between them. The newest result is first.
+
+| Kind | Text that is searched | Date | State |
+|---|---|---|---|
+| `card` | Headline (or the automatic title, if there is no headline), description, "where it left off", your note and branch. Cards on the board and in the archive. | Last activity | The column key, or `archived` |
+| `issue` | The id, all text fields, the two drafts, the notes on session links, and the notes in the history | Last change | The kind and the status |
+| `project` | Name, folder name, keywords and note | Last activity of its newest session | The number of sessions |
+
+- One result must contain all the words, but they can be in different fields.
+  Upper case and lower case are the same. The words can come before or after
+  the flags. Put `--` before a word that starts with `--`.
+- For an item, use its id with `issue show` or `issue notes`. For a card, the
+  id is the session id: open the card on the dashboard, or run
+  `claude --resume <id>` in its folder. A project has no id, so that column
+  shows `-`. An item with no known folder shows its repository or slug.
+- With no `--project` and no `--all`, `search` uses the folder on this
+  session's card. If the session has no card, it uses the current folder.
+- A project is one folder. The search does not include its sub-folders or its
+  parent folder. A git worktree is a different folder from its main checkout,
+  so a session in a worktree does not find the cards of the main checkout. To
+  search those cards, use `--project <main checkout>` or `--all`.
+- An issue item belongs to a project when one of these is true:
+  - A session linked to the item has its card in that folder.
+  - The item's `localRepo` is that folder.
+  - The item's `repo` is the GitHub repository of that folder. This is the
+    link that the Projects view shows, so a link that you set there replaces
+    the detected link. A worktree has the same repository as its main
+    checkout, so both find the item.
+- When there is no result, the message gives the folder that was searched. If
+  no session worked in that folder but one worked in a parent folder, the
+  message gives the command option that searches the parent folder.
+- `search` with no words is an error. So is a flag that it does not know, and
+  a search text of more than 300 characters.
+- `search` does not change your data. It does not create a card, it does not
+  reopen an ended card, and it does not count as activity. If the server does
+  not run, the command starts it.
+
+**Security items are in the results.** The output can contain details of
+vulnerabilities that are not yet reported. Do not paste it into a public issue,
+pull request or commit message.
+
+`GET /api/search` gives the same results as JSON. The parameters are `q`,
+`project` or `all=1`, `kind` and `limit`. The server sends status 400 when `q`
+is empty, when there is no `project` and no `all=1`, and when `kind` or `limit`
+is not a permitted value. `total` is the number of results before the limit.
+Each result has `kind`, `id`, `title`, `project` (the folder) and `at` (the
+date). For a project, `id` is the folder.
+
 **Session resolution** (so Claude rarely needs to know its id): `--session <id>`
 → the `CLAUDE_CODE_SESSION_ID` env var Claude Code exposes to Bash → the
 most-recently-active non-done card whose project equals the current working
 directory. If no card exists yet (e.g. a `/post-status` in a session that
-predates the hooks), the CLI creates one.
+predates the hooks), the CLI creates one. `end`, `issue` and `search` do not
+create a card.
 
 ## Hooks (installed in `~/.claude/settings.json`)
 
@@ -1231,6 +1293,7 @@ lib/project-meta.js  checks for the edit dialog (name, links, keywords, note)
 lib/pending-ends.js  SessionEnd markers written when the server cannot take the end
 lib/hibearnate.js    the busy report for Hibearnate (Windows only)
 lib/issues.js        the Issues tab: field checks and data/issues.json
+lib/search.js        the search over cards, issue items and projects
 lib/extensions.js    finds, starts and stops extensions, and gives each its API
 lib/log-rotate.js    rotates data/server.log when the CLI starts the server
 bin/status.js        the one CLI (hooks + Claude subcommands + ensure-server)
