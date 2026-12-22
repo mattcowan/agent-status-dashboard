@@ -397,6 +397,15 @@ and the % text, which carry the same meaning without relying on hue.
   **⚙ Settings** (topbar, or the strip's **⚙**). Settings are saved on the
   server in `data/settings.json`. The server keeps the poll interval between
   5 minutes and 24 hours, also for a value written into that file by hand.
+- **If the server cannot write the settings file:** the new settings are in
+  effect, but only until the server stops. The old settings come back when it
+  starts again. An extension or a permission that you turned off also comes
+  back. The Settings dialog stays open and shows a message with the error code.
+  After a save that turns an extension on or off, the page loads again and
+  shows the message at the top. Correct the problem with
+  `data/settings.json`, for example a read-only file or a full disk. Then save
+  the settings again. The server writes one line with the error code to its log
+  for each failed write.
 - If the token has expired, the strip says so; opening any Claude Code session
   refreshes it.
 - The strip has three links. They open in a new tab:
@@ -1059,6 +1068,8 @@ Programs can read the list through the API. `GET /api/extensions` returns one en
 - `secrets`: for each name, only whether the variable is set.
 
 To change the settings, send `POST /api/settings` with `{"extensions":{"enabled":["<name>"]}}`. The lists `readSecurity` and `write` hold the names with each permission. Send the full list each time. The server removes a name that has no folder. A value that is not a list of names gives status 400.
+
+`POST /api/settings` returns all the settings after the change. If the server could not write `data/settings.json`, the status is still 200, and the answer also has `saveError` with the error code. The settings are then in effect until the server stops.
 
 ### The folder
 

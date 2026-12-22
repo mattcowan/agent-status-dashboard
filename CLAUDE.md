@@ -90,6 +90,16 @@ lib/log-rotate.js    rotates data/server.log to server.log.1 at 1 MB, run by
                      Never throws: a hook must not fail over a log.
 lib/usage.js         usage-limits fetch + tolerant normalizer (undocumented API)
 lib/settings.js      server-side settings (data/settings.json)
+                     A failed write (issue #79) keeps the change in the
+                     running server and is reported, never dropped: one log
+                     line with the error code (no path, no value), and
+                     saveError(), which POST /api/settings adds to its 200
+                     answer as `saveError`. The status stays 200 because
+                     Hibearnate's tray menu posts to that route and reads
+                     the settings back. On the page the dialog stays open
+                     with the message; when the save also reloads the page
+                     (an extension went on or off), the message goes
+                     through sessionStorage to #pageNotice instead.
 lib/skip-prompts.js  the skip list — commands that don't earn a card
 lib/origin.js        the Origin + Host gate on every write
 lib/repo.js          resolves a folder's git remote to the GitHub URL the

@@ -466,7 +466,7 @@ async function api(method, path, body) {
 async function refresh() {
   const q = state.project ? '?project=' + encodeURIComponent(state.project) : '';
   const data = (await api('GET', '/api/board' + q)).json;
-  if (data && extensionWentAway(data.extensions)) { location.reload(); return; }
+  if (data && !holdExtensionReload && extensionWentAway(data.extensions)) { location.reload(); return; }
   state.cards = (data && data.cards) || [];
   state.columns = (data && data.columns) || [];
   state.keepAwake = (data && Array.isArray(data.keepAwake)) ? data.keepAwake : [];
@@ -4030,6 +4030,14 @@ let settingsExtensionsRead = false;
 // a changed poll interval included, and turn the extension on again with
 // nobody having chosen that (PR #78 review, round 2).
 let settingsExtensionsAsOpened = '';
+// While true, refresh() does not reload the page for an extension that went
+// away. The settings dialog reloads for that itself, and it can have something
+// to say first (issue #79). Two times need this: while the save is on its way,
+// because the server sends the 'changed' event before its answer, and the
+// refresh that follows could reload before the message is kept for the next
+// load; and while the dialog stays open with a message that no
+// sessionStorage could carry over.
+let holdExtensionReload = false;
 
 // One row per folder the server found: a box to turn it on, what it says it
 // is, what it reads from the server's environment, why it stopped (if it
@@ -4142,6 +4150,53 @@ async function saveExtensionSections(staysOn) {
   return '';
 }
 
+// ----- a save that did not reach the file (issue #79) -----
+
+// The server took the settings and could not write data/settings.json. The
+// sentence says both halves: what is true now, and what will happen at the
+// next start, when a permission or an extension the user has just turned off
+// comes back. The code (EPERM, ENOSPC, …) is what to search for.
+function settingsNotSavedText(code) {
+  return 'The settings are in effect now, but the server could not write the file data/settings.json' +
+    (typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? ' (' + code + ')' : '') +
+    '. The old settings come back when the server restarts. Correct the problem with the file, then save the settings again.';
+}
+
+// A notice in the page's header, for a message the settings dialog cannot
+// show: after a save that turned an extension on or off, the page loads again
+// and the dialog is gone. The dialog is not opened again for it, because the
+// extensions draw their groups in it when it opens, and right after a load
+// their scripts have not run yet; a Save would then ask groups that were never
+// drawn.
+const NOTICE_KEY = 'claude-board-notice';
+
+function showPageNotice(text) {
+  document.getElementById('pageNotice').classList.toggle('hidden', !text);
+  document.getElementById('pageNoticeText').textContent = text;
+}
+
+// Keep a notice for the next load of this tab. False when the browser has no
+// sessionStorage for this page.
+function keepPageNotice(text) {
+  try { sessionStorage.setItem(NOTICE_KEY, text); return true; } catch (_) { return false; }
+}
+
+(function wirePageNotice() {
+  document.getElementById('pageNoticeClose').addEventListener('click', () => {
+    showPageNotice('');
+    // The button that had focus is hidden now.
+    document.getElementById('settingsOpen').focus();
+  });
+  let kept = '';
+  try {
+    kept = sessionStorage.getItem(NOTICE_KEY) || '';
+    sessionStorage.removeItem(NOTICE_KEY);
+  } catch (_) { /* no storage: nothing was kept */ }
+  // A moment after the load, so that a screen reader sees the text arrive in
+  // the alert and says it. Text that is there from the start is not announced.
+  if (kept) setTimeout(() => showPageNotice(kept), 300);
+})();
+
 (function wireSettingsDialog() {
   const dlg = document.getElementById('settingsDialog');
   document.getElementById('settingsOpen').addEventListener('click', openSettings);
@@ -4168,7 +4223,7 @@ async function saveExtensionSections(staysOn) {
     // settingsExtensionsAsOpened). Left out, the server keeps what it has,
     // which can be newer than what this dialog shows.
     const extensionsChanged = !!extensionLists && extensionListsKey(extensionLists) !== settingsExtensionsAsOpened;
-    const r = await api('POST', '/api/settings', {
+    const patch = {
       extensions: extensionsChanged ? extensionLists : undefined,
       usagePoll: {
         enabled: document.getElementById('settingUsagePoll').checked,
@@ -4181,7 +4236,14 @@ async function saveExtensionSections(staysOn) {
       // without ticking the box again; the server's one-level merge keeps the
       // stored list when `sources` is absent.
       framing: frameOn.checked ? { allow: true, sources: framingSources() } : { allow: false },
-    });
+    };
+    let r;
+    // Nothing between the end of this wait and the decision below waits again,
+    // so no refresh can run in between. Put back, not cleared: an earlier Save
+    // can have left the dialog open with a message, and this one can be refused.
+    const held = holdExtensionReload;
+    holdExtensionReload = true;
+    try { r = await api('POST', '/api/settings', patch); } finally { holdExtensionReload = held; }
     if (!r.ok) {
       err.textContent = 'Could not save the settings' + (r.json && r.json.error ? ': ' + r.json.error : '.');
       // A refused frame entry: mark the list, so a screen reader names the
@@ -4191,13 +4253,32 @@ async function saveExtensionSections(staysOn) {
       if (r.json && r.json.field === 'framing') frameList.setAttribute('aria-invalid', 'true');
       return;
     }
+    // '' when the file was written, which also ends an earlier notice: the
+    // whole settings object is written each time, so that change is saved too.
+    const notSaved = r.json && r.json.saveError ? settingsNotSavedText(r.json.saveError) : '';
+    showPageNotice('');
+    const reloads = !!extensionLists && extensionLists.enabled.slice().sort().join(',') !== settingsExtensionsOn;
+    if (notSaved && !(reloads && keepPageNotice(notSaved))) {
+      // The dialog stays open with the message. What it shows is in effect, so
+      // a second Save compares with this one (see settingsExtensionsAsOpened).
+      err.textContent = notSaved;
+      if (extensionsChanged) settingsExtensionsAsOpened = extensionListsKey(extensionLists);
+      // Only with no sessionStorage: the reload waits until the message is
+      // read, also the one a refresh would do for an extension that is off now.
+      if (reloads) {
+        holdExtensionReload = true;
+        dlg.addEventListener('close', () => location.reload(), { once: true });
+      }
+      refresh();
+      return;
+    }
     dlg.close();
     // An extension was turned on or off: its page files are loaded by a
     // <script> element, and a script that has run cannot be taken back out.
     // Reloading is the only way to drop the code of one that was turned off
     // (the issue's "removes all of its code from the page"), and the simplest
     // way to load one that was turned on.
-    if (extensionLists && extensionLists.enabled.slice().sort().join(',') !== settingsExtensionsOn) {
+    if (reloads) {
       location.reload();
       return;
     }
