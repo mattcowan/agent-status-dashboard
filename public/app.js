@@ -488,7 +488,9 @@ async function api(method, path, body) {
 // ---------- data ----------
 
 async function refresh() {
-  const q = state.project ? '?project=' + encodeURIComponent(state.project) : '';
+  // light=1: the cards without the two lists that only an open card shows
+  // (loadCardDetails()). An older server ignores it and sends whole cards.
+  const q = '?light=1' + (state.project ? '&project=' + encodeURIComponent(state.project) : '');
   const data = (await api('GET', '/api/board' + q)).json;
   if (data && !holdExtensionReload && extensionWentAway(data.extensions)) { location.reload(); return; }
   state.cards = (data && data.cards) || [];
@@ -3185,15 +3187,117 @@ function historyText(h) {
   return '(change)';
 }
 
-function historyNode(history, cardId) {
-  const rows = history.slice().reverse().map((h) => el('li', { class: 'history-item' }, [
+// ----- the two lists of an open card -----
+//
+// The board answer leaves out each card's history and its files edited outside
+// the project (refresh() asks for `light=1`; lightCard() in server.js says
+// why). A card carries their sizes and the time of its last history line, and
+// the lists themselves are loaded here, for the cards that are open.
+//
+// render() calls loadCardDetails() when it is done, so every way to open a card
+// (its caret, Expand all, a card that was open when the page loaded) loads its
+// lists, with no call of its own to forget. The answer is put into the cards
+// that are on the page, and does NOT render() again: a rebuild would take focus
+// off the control that opened the card, and a list that could not be loaded
+// would ask, render and ask again without an end.
+
+const LISTS_WAIT = 'Loading…';
+const LISTS_FAILED = 'Could not load this list. The page tries again at the next refresh.';
+const cardDetails = new Map();   // card id -> { key, history, externalEdits }
+const detailsAsked = new Map();  // card id -> the key its request in flight is for
+
+// Different when either list changed. Keep in step with lightCard().
+function detailKey(card) {
+  return card.historyCount + '/' + card.externalEditCount + '/' + card.historyAt;
+}
+
+// What an open card shows: the two sizes, and each list, or null for a list
+// that is still on its way. A list that is out of date is shown until the new
+// one lands, rather than blinking to "Loading…" on every line a session adds.
+//
+// A card with no historyCount is a whole card: from the archive, or from a
+// server that is older than this page and does not know `light=1`.
+function cardLists(card) {
+  if (typeof card.historyCount !== 'number') {
+    const history = Array.isArray(card.history) ? card.history : [];
+    const edits = Array.isArray(card.externalEdits) ? card.externalEdits : [];
+    return { historyCount: history.length, editCount: edits.length, history: history, edits: edits };
+  }
+  const got = cardDetails.get(card.id);
+  return {
+    historyCount: card.historyCount,
+    editCount: card.externalEditCount,
+    history: got ? got.history : null,
+    edits: got ? got.externalEdits : null,
+  };
+}
+
+// The cards whose lists have to be loaded now: open, drawn, not empty, and
+// neither here nor already asked for. `shown` is the set of ids on the board.
+function detailsToLoad(shown) {
+  return state.cards.filter((c) => {
+    if (typeof c.historyCount !== 'number' || !state.expanded.has(c.id) || !shown.has(c.id)) return false;
+    if (!c.historyCount && !c.externalEditCount) return false;
+    const got = cardDetails.get(c.id);
+    const key = detailKey(c);
+    return !(got && got.key === key) && detailsAsked.get(c.id) !== key;
+  });
+}
+
+async function loadCardDetails(shown) {
+  // A card that left the board takes its lists with it.
+  const onBoard = new Set(state.cards.map((c) => c.id));
+  for (const id of cardDetails.keys()) if (!onBoard.has(id)) cardDetails.delete(id);
+
+  const keys = new Map(detailsToLoad(shown).map((c) => [c.id, detailKey(c)]));
+  if (!keys.size) return;
+  keys.forEach((key, id) => detailsAsked.set(id, key));
+  let rows = null;
+  try {
+    const r = await api('POST', '/api/card-details', { ids: Array.from(keys.keys()) });
+    if (r.ok && r.json && Array.isArray(r.json.cards)) rows = r.json.cards;
+  } catch (_) { /* the server is away; the cards say so below */ }
+  // A list that changed while this request ran was asked for again, and that
+  // answer may have come first. Only the newest request for a card counts.
+  for (const [id, key] of keys) {
+    if (detailsAsked.get(id) === key) detailsAsked.delete(id);
+    else keys.delete(id);
+  }
+  (rows || []).forEach((row) => {
+    if (keys.has(row.id)) cardDetails.set(row.id, { key: keys.get(row.id), history: row.history, externalEdits: row.externalEdits });
+  });
+  document.querySelectorAll('#boardView .card').forEach((node) => {
+    if (keys.has(node.dataset.id)) fillCardLists(node, cardDetails.get(node.dataset.id));
+  });
+}
+
+// Put the loaded lists in a card that is on the page. Only the rows are
+// replaced: the <details> and its summary stay, with their open state and focus.
+function fillCardLists(node, got) {
+  const history = node.querySelector('.history-list');
+  const edits = node.querySelector('.external ul');
+  if (history) history.replaceChildren(...historyRows(got ? got.history : null, LISTS_FAILED));
+  if (edits) edits.replaceChildren(...editRows(got ? got.externalEdits : null, LISTS_FAILED));
+}
+
+// The rows of each list, or one row that says `why` there are none yet.
+function editRows(edits, why) {
+  return edits ? edits.map((f) => el('li', { text: f }, [])) : [el('li', { text: why }, [])];
+}
+
+function historyRows(history, why) {
+  if (!history) return [el('li', { class: 'history-item' }, [el('span', { class: 'h-text', text: why }, [])])];
+  return history.slice().reverse().map((h) => el('li', { class: 'history-item' }, [
     el('span', { class: 'h-time', text: dateClock(h.at) }, []),
     el('span', { class: 'h-text', text: historyText(h) }, []),
     h.auto ? el('span', { class: 'h-auto', text: 'auto' }, []) : null,
   ]));
+}
+
+function historyNode(lists, cardId) {
   const details = el('details', { class: 'history' }, [
-    el('summary', {}, ['History (' + history.length + ')']),
-    el('ul', { class: 'history-list' }, rows),
+    el('summary', {}, ['History (' + lists.historyCount + ')']),
+    el('ul', { class: 'history-list' }, historyRows(lists.history, LISTS_WAIT)),
   ]);
   // Keep the expanded state across the 3s auto-refresh re-renders.
   if (state.openHistory.has(cardId)) details.open = true;
@@ -3573,6 +3677,7 @@ function cardNode(card, inArchive) {
   const note = noteNode(card, inArchive, editingNote);
   if (note) node.appendChild(note);
 
+  const lists = isExpanded ? cardLists(card) : null;
   if (isExpanded) {
     if (card.body) node.appendChild(renderBody(card.body));
 
@@ -3583,11 +3688,10 @@ function cardNode(card, inArchive) {
       ]));
     }
 
-    if (card.externalEdits && card.externalEdits.length) {
-      const ul = el('ul', {}, card.externalEdits.map((f) => el('li', { text: f }, [])));
+    if (lists.editCount) {
       node.appendChild(el('div', { class: 'external' }, [
         el('span', { class: 'ex-label', text: '⚠ Edits outside this project' }, []),
-        ul,
+        el('ul', {}, editRows(lists.edits, LISTS_WAIT)),
       ]));
     }
 
@@ -3622,9 +3726,7 @@ function cardNode(card, inArchive) {
   ]));
 
   if (isExpanded) {
-    if (Array.isArray(card.history) && card.history.length) {
-      node.appendChild(historyNode(card.history, card.id));
-    }
+    if (lists.historyCount) node.appendChild(historyNode(lists, card.id));
   }
 
   const actions = el('div', { class: 'actions' }, []);
@@ -4000,6 +4102,9 @@ function render() {
 
   // The columns were rebuilt, and their number may have changed.
   syncBoardScroll();
+
+  // Never awaited: the board is complete without the lists of its open cards.
+  loadCardDetails(shown);
 }
 
 // ----- the board's sideways scrollbar -----

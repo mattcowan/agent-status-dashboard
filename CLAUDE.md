@@ -605,6 +605,26 @@ One file, no framework, no build. Conventions in force:
   only syncs it in place. A per-card control that takes focus (the note
   editor, the selection checkbox) needs its focus put back after the rebuild —
   see `focusedNoteControl()` and the `data-select-id` restore in `render()`.
+- **A card on the page has no `history` and no `externalEdits`.** `refresh()`
+  asks for `GET /api/board?light=1`, and `lightCard()` in `server.js` swaps the
+  two lists for `historyCount`, `historyAt` and `externalEditCount`. They were
+  three quarters of an answer that every tab reads again on every change of any
+  session. `loadCardDetails()`, called at the end of `render()`, gets them from
+  `POST /api/card-details` for the cards that are open and drawn. Rules to keep:
+  - The answer is put into the cards that are on the page
+    (`fillCardLists()`), and never calls `render()`: that would take focus off
+    the control that opened the card, and a failed load would ask and render
+    without an end.
+  - The three fields are the key that says "load it again" (`detailKey()`). A
+    list with a new way to change has to move one of them. Both lists change
+    through `Store._log()` today, so `historyAt` moves even at the limits.
+  - A new field that only an open card shows, and that can be long, belongs in
+    `lightCard()` and in `/api/card-details`, not in the board answer.
+  - `light=1` is asked for, never the default: a tab that was open before the
+    update, an extension's `api.dashboard('GET', '/api/board')` and the user's
+    own scripts expect whole cards. The reverse holds too: `cardLists()` reads
+    a card with no `historyCount` as a whole one, for the archive and for an
+    older server.
 - **The board's sideways scrollbar is a second element, `#boardScroll`.**
   `#boardView` scrolls sideways inside its own box, and that box's scrollbar
   is at the bottom of the board, which on a real board is several screens

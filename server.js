@@ -160,6 +160,30 @@ function issueLinksBySession() {
   return map;
 }
 
+// A card without the two lists that only an OPEN card shows: its history and
+// the files edited outside its project. The page asks for these (`light=1`),
+// because it reads the whole board again on every change of any session, and on
+// a real board the two lists were three quarters of each answer, for cards
+// that are nearly all closed. It gets them from /api/card-details when a card
+// is opened.
+//
+// What stays says that the lists exist and when they last changed. The page
+// loads a list again when one of the three is different, and that is enough:
+// both lists grow through Store._log(), which stamps the entry it adds, so
+// `historyAt` moves even when both lists are at their limits and the counts
+// stand still.
+//
+// Always a new object: the card that comes in may be the stored one.
+function lightCard(card) {
+  const { history, externalEdits, ...rest } = card;
+  const lines = Array.isArray(history) ? history : [];
+  const last = lines[lines.length - 1];
+  rest.historyCount = lines.length;
+  rest.historyAt = (last && last.at) || null;
+  rest.externalEditCount = Array.isArray(externalEdits) ? externalEdits.length : 0;
+  return rest;
+}
+
 // An item as the tab and an extension get it, with what is worked out and never
 // stored: the level the tab sorts on and the estimated CVSS score (one place
 // for the rules that read them out of the item), and the sessions that touched
@@ -430,9 +454,13 @@ async function handleApi(req, res, pathname, query) {
     // issueLinks (issue #54) is added to the response copies only; the stored
     // cards never carry it, so it cannot go stale on disk.
     const links = issueLinksBySession();
+    const cards = store.withProjectMeta(store.listCards(query.project || null))
+      .map((c) => (links.has(c.id) ? Object.assign({}, c, { issueLinks: links.get(c.id) }) : c));
     return sendJson(res, 200, {
-      cards: store.withProjectMeta(store.listCards(query.project || null))
-        .map((c) => (links.has(c.id) ? Object.assign({}, c, { issueLinks: links.get(c.id) }) : c)),
+      // Whole cards unless the caller asks for light ones. A page that was
+      // open before this existed, an extension and a user's own script all
+      // read this route and expect `history` on a card.
+      cards: query.light === '1' ? cards.map(lightCard) : cards,
       columns: store.listColumns(),
       // Whole-store totals for the view tabs, so the Archive and Projects tabs
       // can show a count without the board fetching either view. The Issues
@@ -831,6 +859,30 @@ async function handleApi(req, res, pathname, query) {
     const r = store.bulk(body.ids, body.action, body.column);
     if (r.error) return sendJson(res, r.status || 400, { error: r.error });
     return sendJson(res, 200, r);
+  }
+
+  // The two lists lightCard() leaves out, for the cards named in the body. A
+  // POST that changes nothing: "Expand all" asks for every card on the board
+  // at once, and that many ids do not fit in a URL. An id with no card on the
+  // board is left out of the answer, because a card can be archived between
+  // the page's two requests. A list and not an object keyed by id, so an id
+  // such as "__proto__" is only a value.
+  if (method === 'POST' && pathname === '/api/card-details') {
+    const body = await readBody(req);
+    if (!Array.isArray(body.ids) || !body.ids.every((x) => typeof x === 'string')) {
+      return sendJson(res, 400, { error: 'ids must be a list of card ids.' });
+    }
+    const cards = [];
+    for (const id of new Set(body.ids)) {
+      const card = store.getCard(id);
+      if (!card) continue;
+      cards.push({
+        id: id,
+        history: Array.isArray(card.history) ? card.history : [],
+        externalEdits: Array.isArray(card.externalEdits) ? card.externalEdits : [],
+      });
+    }
+    return sendJson(res, 200, { cards });
   }
 
   // Per-card routes: /api/cards/:id[/action]

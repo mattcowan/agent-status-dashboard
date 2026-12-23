@@ -1376,7 +1376,7 @@ Dashboard.extend('<name>', (api) => {
 | `api.request(method, path, body)` | Calls a route of the extension. Returns `{ status, ok, json }`. |
 | `api.stream(path, body, onEvent, signal)` | Sends a `POST` to a route of the extension, and reads its server-sent events. |
 | `api.dashboard(method, path, body)` | Calls a route of the dashboard, with the rights of the user. Use it only for a change that the user asks for with a click. |
-| `api.state()` | The cards, columns and items that the page has now, security items included. Do not change them. |
+| `api.state()` | The cards, columns and items that the page has now, security items included. Do not change them. The cards on the board do not have their history or their list of edited files. To get them, use `api.dashboard('POST', '/api/card-details', { ids: [id] })`. |
 | `api.refresh()` | Gets the board again. |
 | `api.redraw()` | Draws the board and the Issues list again from the data that the page has. |
 | `api.showCard(id)` | Goes to a card on the board or in the archive, and puts focus on it. Returns a promise for `{ shown: true, where }`, or for `{ shown: false, why }` when the page does not show that card. If a side panel covers the card, the page closes the panel. |
@@ -1505,6 +1505,15 @@ these limits:
 - Each hook reads the transcript one time, from the end. It stops when it has
   the data that it needs. Thus a hook usually reads only the last part of a
   long transcript.
+
+The page gets the board again after each change and at regular intervals. To
+keep this answer small, the page asks for `GET /api/board?light=1`. In this
+answer, a card does not have its history or its list of edited files. It has
+`historyCount`, `historyAt` (the time of the last history entry) and
+`externalEditCount` instead. When you open a card, the page gets the two lists
+of that card with `POST /api/card-details` and the body `{"ids":["…"]}`. It gets
+them again only when one of them changes. Without `light=1`, `GET /api/board`
+returns the full cards.
 
 The server writes its messages to `data/server.log`. When the CLI starts the
 server and the log is 1 MB or larger, the CLI renames the log to
