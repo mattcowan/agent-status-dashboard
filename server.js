@@ -147,15 +147,27 @@ function sessionNotes(issue) {
 // session id -> [{ id, title, kind, status }] for the board's "Issues: N"
 // button. Built once per /api/board request from the items, newest change
 // first (issueStore.list() order).
+// An archived item is left out, because the button opens the tab's list and the
+// archive is not in it.
 function issueLinksBySession() {
   const map = new Map();
-  for (const i of issueStore.list()) {
+  for (const i of issueStore.list({ archived: false })) {
     for (const row of issues.sessionLinks(i)) {
       if (!map.has(row.session)) map.set(row.session, []);
       map.get(row.session).push({ id: i.id, title: i.title, kind: i.kind, status: i.status });
     }
   }
   return map;
+}
+
+// An item as the tab and an extension get it, with what is worked out and never
+// stored: the level the tab sorts on and the estimated CVSS score (one place
+// for the rules that read them out of the item), and the sessions that touched
+// it, joined with their cards (issue #54).
+function issueView(i) {
+  return Object.assign({}, i, {
+    severityKey: issues.effectiveSeverity(i), cvssEstimate: issues.cvssEstimate(i), linkedSessions: linkedSessions(i),
+  });
 }
 
 // ---------- extensions (issue #68) ----------
@@ -172,9 +184,6 @@ function issueLinksBySession() {
 // other. There is deliberately no archive, no end, no delete and no "done"
 // here: see the write part of buildApi() in lib/extensions.js.
 function extensionCore() {
-  const issueView = (i) => Object.assign({}, i, {
-    severityKey: issues.effectiveSeverity(i), linkedSessions: linkedSessions(i),
-  });
   return {
     version: VERSION,
     cards: () => store.withProjectMeta(store.listCards(null)),
@@ -186,13 +195,14 @@ function extensionCore() {
     },
     columns: () => store.listColumns(),
     projects: () => store.projectSummary(),
-    issues: () => issueStore.list().map(issueView),
+    issues: () => issueStore.list({ archived: false }).map(issueView),
     issue: (id) => { const i = issueStore.get(id); return i ? issueView(i) : null; },
     issueNotes: (id) => { const i = issueStore.get(id); return i ? sessionNotes(i) : null; },
     // The ids of every session linked to a security item (the session that
     // added it, each one that changed it, each stored link). The host hides
     // the cards of these sessions from an extension that may not read
-    // security items; see hiddenSessions() in lib/extensions.js.
+    // security items; see hiddenSessions() in lib/extensions.js. The archived
+    // items count too: their sessions' cards hold the same details.
     securitySessions: () => {
       const ids = [];
       for (const i of issueStore.list()) {
@@ -487,13 +497,11 @@ async function handleApi(req, res, pathname, query) {
   // carries its own copy.
   if (method === 'GET' && pathname === '/api/issues') {
     return sendJson(res, 200, {
-      // severityKey is computed, never stored: the tab sorts on it, and the
-      // rule that reads a level out of the severity text lives in one place.
-      // linkedSessions (issue #54) is computed too: the sessions that touched
-      // the item, joined with their cards.
-      issues: issueStore.list().map((i) => Object.assign({}, i, {
-        severityKey: issues.effectiveSeverity(i), linkedSessions: linkedSessions(i),
-      })),
+      // The archived items only when they are asked for: the tab reads this
+      // again on every change of the board, and the archive only grows.
+      issues: issueStore.list({ archived: query.archived === '1' }).map(issueView),
+      archivedCount: issueStore.archivedCount(),
+      archivable: Array.from(issues.ARCHIVABLE_STATUSES),
       kinds: issues.KINDS,
       roles: issues.LINK_ROLES,
       statuses: issues.STATUSES,
@@ -529,6 +537,18 @@ async function handleApi(req, res, pathname, query) {
       const ok = issueStore.remove(id);
       return sendJson(res, ok ? 200 : 404, { ok });
     }
+  }
+  // Archive items, or take them back out. A path of its own: under
+  // /api/issues/ it would hide an item whose id is that word. One route for
+  // one item and for many, so the page can send exactly the items it showed.
+  if (method === 'POST' && pathname === '/api/issues-archive') {
+    const body = await readBody(req);
+    const ids = body.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > issues.MAX_ITEMS || !ids.every((x) => typeof x === 'string')) {
+      return sendJson(res, 400, { error: 'ids must be a list of item ids.' });
+    }
+    if (typeof body.archived !== 'boolean') return sendJson(res, 400, { error: 'archived must be true or false.' });
+    return sendJson(res, 200, issueStore.setArchived(ids, body.archived, issueWho(body)));
   }
   // Session links (issue #54). POST links a session; GET .../notes gives
   // each linked session's card text for `status.js issue notes` and the tab's

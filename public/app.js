@@ -438,18 +438,37 @@ function relTime(iso) {
   return Math.round(h / 24) + 'd ago';
 }
 
+// The two formatters below, made once. toLocaleTimeString() with options makes
+// a new one on every call, and the Issues tab prints a time for each history
+// line of each item: with 230 items that was a third of the time of a draw.
+// A formatter keeps the time zone it was made in, so a page that is open while
+// the computer moves to another zone needs new ones; the offset is how that
+// shows.
+let clockFormats = null;
+function clockFormat(which) {
+  const offset = new Date().getTimezoneOffset();
+  if (!clockFormats || clockFormats.offset !== offset) {
+    clockFormats = {
+      offset: offset,
+      time: new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }),
+      day: new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' }),
+    };
+  }
+  return clockFormats[which];
+}
+
 // Local wall-clock time, e.g. "8:59 PM".
 function clockTime(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return clockFormat('time').format(d);
 }
 // Clock time, prefixed with the date when it isn't today, e.g. "Jul 10, 8:59 PM".
 function dateClock(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '';
   const sameDay = d.toDateString() === new Date().toDateString();
-  return sameDay ? clockTime(iso) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + clockTime(iso);
+  return sameDay ? clockTime(iso) : clockFormat('day').format(d) + ', ' + clockTime(iso);
 }
 
 async function api(method, path, body) {
@@ -1418,6 +1437,7 @@ const ISSUE_FIELDS = [
   ['versions', 'Versions', 'text'],
   ['severityLevel', 'Severity level', 'severities'],
   ['severity', 'Severity'],
+  ['cvssEstimate', 'CVSS estimate', 'cvss'],
   ['bounty', 'Bug bounty', 'bounty'],
   ['bountyProgram', 'Bounty program'],
   ['bountyUrl', 'Bounty program link', 'text'],
@@ -1451,6 +1471,7 @@ const ISSUE_FIELDS = [
   ['issueDraft', 'Issue draft', 'draft'],
   ['prDraft', 'Pull request draft', 'draft'],
   ['notes', 'Notes', 'text'],
+  ['archivedAt', 'Archived on', 'day'],
 ];
 
 let issuesSig = '';
@@ -1482,6 +1503,8 @@ const issueStatusSaving = new Map();
 // moment a status save for it ended. A response to a request made before
 // then may predate the save, so it must not drop that item's draft.
 let issuesRequestSeq = 0;
+// Which half of the items state.issues holds: the archived ones, or the others.
+let issuesArchivedShown = false;
 let issuesAppliedSeq = 0;
 const issueStatusSaveEnds = new Map();
 // The board (issue #75). A column picked in a card's Move control but not
@@ -1534,7 +1557,9 @@ function issueCompare(a, b) {
   const bySeverity = issueRank(sev, a.severityKey) - issueRank(sev, b.severityKey);
   // The server sends newest change first; Array.prototype.sort is stable, so
   // ties keep that order.
-  if (state.issueSort === 'severity') return bySeverity;
+  // Inside one level, the higher CVSS estimate first; none sorts last.
+  const score = (i) => (i.cvssEstimate ? i.cvssEstimate.score : -1);
+  if (state.issueSort === 'severity') return bySeverity || score(b) - score(a);
   if (state.issueSort === 'bounty') return issueRank(BOUNTY_ORDER, a.bounty) - issueRank(BOUNTY_ORDER, b.bounty) || bySeverity;
   return 0;
 }
@@ -1572,20 +1597,42 @@ function issueToast(note, text) {
   if (!seen) issueToastTimer = setTimeout(() => box.classList.add('hidden'), 8000);
 }
 
+// The archive is a list of its own, which the server sends only when it is
+// asked for (it only grows, and this is read again on every change of the
+// board). It shows while the Status filter is on Archived; a jump from a card
+// switches the filters off, and its items are never archived ones.
+function issueWantsArchive() {
+  return state.issueStatus === 'archived' && !state.issueSession;
+}
+
+// After a change of what issueWantsArchive() reads: draw what is here, or get
+// the other half first. Drawing first would say "no item matches" for a moment.
+function showIssueHalf(force) {
+  if (issuesArchivedShown === issueWantsArchive()) renderIssues(force); else refreshIssues();
+}
+
 async function refreshIssues() {
   const seq = ++issuesRequestSeq;
+  const archived = issueWantsArchive();
   let r;
-  try { r = await api('GET', '/api/issues'); } catch (_) { r = { ok: false }; }
+  try { r = await api('GET', '/api/issues' + (archived ? '?archived=1' : '')); } catch (_) { r = { ok: false }; }
   if (!r.ok || !r.json) {
     if (!state.issuesLoaded) setIssuesSub('The issues could not be loaded. The page tries again on the next refresh.');
     return;
   }
   if (seq <= issuesAppliedSeq) return;
+  // The filter changed while this was on its way, and the other half was
+  // asked for then.
+  if (archived !== issueWantsArchive()) return;
   issuesAppliedSeq = seq;
+  issuesArchivedShown = archived;
   state.issues = Array.isArray(r.json.issues) ? r.json.issues : [];
   state.issueMeta = {
     statuses: r.json.statuses || {}, done: r.json.done || [],
     columns: Array.isArray(r.json.columns) ? r.json.columns : [],
+    // Absent from a server older than the archive, and then the page offers none.
+    archivable: Array.isArray(r.json.archivable) ? r.json.archivable : null,
+    archivedCount: r.json.archivedCount || 0,
     severities: Array.isArray(r.json.severities) ? r.json.severities : [],
     bounty: Array.isArray(r.json.bounty) ? r.json.bounty : [],
   };
@@ -1620,6 +1667,9 @@ function renderIssueProjectFilter() {
     const k = issueProjectKey(i);
     if (k) counts.set(k, (counts.get(k) || 0) + 1);
   });
+  // The archive has its own items, and the chosen project may have none there.
+  // It stays chosen, or a look at the archive would reset the filter.
+  if (issuesArchivedShown && state.issueProject && !counts.has(state.issueProject)) counts.set(state.issueProject, 0);
   const keys = Array.from(counts.keys()).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
   let html = '<option value="">All projects</option>';
   keys.forEach((k) => {
@@ -1652,6 +1702,8 @@ function renderIssueStatusFilter() {
   labels.forEach((l, key) => {
     html += '<option value="' + escapeHtml(key) + '">' + escapeHtml(l.join(' / ')) + '</option>';
   });
+  // Not a status either: the items the user put away.
+  if (state.issueMeta.archivable) html += '<option value="archived">Archived (' + Number(state.issueMeta.archivedCount) + ')</option>';
   setOptions(sel, html);
   sel.value = state.issueStatus;
   // A remembered status that no longer exists falls back to Open rather than
@@ -1669,10 +1721,22 @@ function issueMatches(i) {
   // filter left on "Open" would hide the merged ones without a word. The bar
   // above the list says the filter is on and has the way out.
   if (state.issueSession) return issueLinkedTo(i, state.issueSession.id);
+  return issueMatchesStatus(i) && issueMatchesRest(i);
+}
+
+function issueMatchesStatus(i) {
+  const want = state.issueStatus;
+  if (!!i.archivedAt !== (want === 'archived')) return false;
+  if (!want || want === 'archived') return true;
+  if (want === 'open') return !issueIsDone(i);
+  if (want === 'triage') return !!i.triage;
+  return i.status === want;
+}
+
+// Every filter except Status. "Archive finished" goes by these: the Status
+// filter is usually on Open, which hides most of what it is there to archive.
+function issueMatchesRest(i) {
   if (state.issueKind && i.kind !== state.issueKind) return false;
-  if (state.issueStatus === 'open' && issueIsDone(i)) return false;
-  if (state.issueStatus === 'triage' && !i.triage) return false;
-  if (state.issueStatus && state.issueStatus !== 'open' && state.issueStatus !== 'triage' && i.status !== state.issueStatus) return false;
   if (state.issueProject && issueProjectKey(i) !== state.issueProject) return false;
   if (state.issueBounty === 'none' ? !!i.bounty : state.issueBounty && i.bounty !== state.issueBounty) return false;
   if (state.issueCve === 'eligible' && !i.cveEligible) return false;
@@ -1684,6 +1748,75 @@ function issueMatches(i) {
     if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
   }
   return true;
+}
+
+// May the user archive this item? The same rule as canArchive() in
+// lib/issues.js, on the table the server sends; the server checks it again.
+function issueCanArchive(i) {
+  return !i.archivedAt && !i.triage && (state.issueMeta.archivable || []).includes(i.status);
+}
+
+// What "Archive finished" would take now.
+function issuesToArchive() {
+  if (issuesArchivedShown || state.issueSession) return [];
+  return state.issues.filter((i) => issueCanArchive(i) && issueMatchesRest(i));
+}
+
+function syncIssueArchiveButton() {
+  const btn = document.getElementById('issueArchiveFinished');
+  const n = issuesToArchive().length;
+  const text = 'Archive finished (' + n + ')';
+  if (btn.textContent !== text) btn.textContent = text;
+  // Hiding the button that has the focus would drop it to the top of the page.
+  if (!n && document.activeElement === btn) document.getElementById('issuesSection').focus();
+  btn.classList.toggle('hidden', !n);
+}
+
+// "5 Fixed, 3 Closed": the statuses in the question, because Fixed is among
+// them and a fixed report can still have its disclosure to do.
+function issueStatusCounts(items) {
+  const counts = new Map();
+  items.forEach((i) => {
+    const label = issueStatusLabel(i.kind, i.status);
+    counts.set(label, (counts.get(label) || 0) + 1);
+  });
+  return Array.from(counts, ([label, n]) => n + ' ' + label).join(', ');
+}
+
+// Send the change for exactly these items, and say what came of it.
+async function setIssuesArchived(items, archived) {
+  let r;
+  try {
+    r = await api('POST', '/api/issues-archive', { ids: items.map((i) => i.id), archived: archived, by: 'dashboard' });
+  } catch (_) { r = null; }
+  if (!r) {
+    issueSay('The dashboard server did not answer. The archive may not have changed. Refresh the page to see it.');
+    return;
+  }
+  const done = r.ok && r.json && Array.isArray(r.json.changed) ? r.json.changed.length : 0;
+  const what = items.length === 1 ? '"' + items[0].title + '"' : plural(done, 'item');
+  await refreshIssues();
+  // After the rebuild, as in moveIssue(): focus moves then.
+  if (!r.ok) issueSay('Nothing changed: ' + ((r.json && r.json.error) || 'the items could not be archived.'));
+  else if (!done) issueSay('Nothing changed: ' + (items.length === 1 ? what + ' was' : 'the items were') + ' changed in the meantime.');
+  else {
+    const left = items.length - done;
+    issueSay((archived ? 'Archived ' + what + '. To see archived items, set Status to Archived.' : 'Restored ' + what + '.') +
+      (left ? ' ' + plural(left, 'item') + ' changed in the meantime and ' + (left === 1 ? 'was' : 'were') + ' left as ' + (left === 1 ? 'it is.' : 'they are.') : ''));
+  }
+  refresh();
+}
+
+function archiveFinishedIssues() {
+  // Read once: the question and the request are about the same items.
+  const items = issuesToArchive();
+  if (!items.length) return;
+  const narrowed = [[state.issueKind, 'Kind'], [state.issueProject, 'Project'], [state.issueBounty, 'Bug bounty'], [state.issueCve, 'CVE'], [state.issueQuery.trim(), 'Search']]
+    .filter((x) => x[0]).map((x) => x[1]);
+  if (!window.confirm('Archive ' + plural(items.length, 'finished item') + '?\n\n' + issueStatusCounts(items) + '.\n\n' +
+    (narrowed.length ? 'Only items that match your filters (' + narrowed.join(', ') + ').\n\n' : '') +
+    'You can restore them: set Status to Archived.')) return;
+  setIssuesArchived(items, true);
 }
 
 // Written only when the words change, so a background refresh does not
@@ -1708,7 +1841,9 @@ function renderIssues(force) {
   if (!listEl) return;
   const shown = state.issues.filter(issueMatches).sort(issueCompare);
   const total = state.issues.length;
-  setIssuesSub(total ? (shown.length === total ? plural(total, 'item') : shown.length + ' of ' + plural(total, 'item') + ' shown') : '');
+  const noun = issuesArchivedShown ? 'archived item' : 'item';
+  setIssuesSub(total ? (shown.length === total ? plural(total, noun) : shown.length + ' of ' + plural(total, noun) + ' shown') : '');
+  syncIssueArchiveButton();
   syncIssueSessionBar(shown.length);
   // The minute is in the signature so "updated 5m ago" does not freeze while
   // nothing else changes. A once-a-minute rebuild keeps open items open and
@@ -1746,6 +1881,7 @@ function renderIssues(force) {
   if (!shown.length) {
     listEl.appendChild(el('p', { class: 'col-empty', text: total
       ? 'No item matches these filters.'
+      : issuesArchivedShown ? 'No item is archived.'
       : 'Nothing is tracked yet. A session adds an item with status.js issue add.' }, []));
   } else if (board) {
     drawIssueBoard(listEl, shown, columns);
@@ -1916,6 +2052,11 @@ function issueActions(i) {
   }
   if (i.starterPrompt) out.push(copyButton('Copy starter prompt', i.starterPrompt, k('copyprompt'), 'Starter prompt'));
   out.push(el('button', { type: 'button', class: 'small ghost', 'data-focus-key': k('edit'), 'aria-label': 'Edit ' + i.title, onclick: () => openIssueEdit(i) }, ['✎ Edit']));
+  if (i.archivedAt || issueCanArchive(i)) {
+    const word = i.archivedAt ? 'Restore' : 'Archive';
+    out.push(el('button', { type: 'button', class: 'small ghost', 'data-focus-key': k('arch'), 'aria-label': word + ' ' + i.title,
+      onclick: () => setIssuesArchived([i], !i.archivedAt) }, [word]));
+  }
   out.push(el('button', { type: 'button', class: 'small ghost danger-ghost', 'data-focus-key': k('del'), 'aria-label': 'Delete ' + i.title, onclick: () => deleteIssue(i) }, ['Delete']));
   return el('div', { class: 'issue-actions' }, out);
 }
@@ -1974,7 +2115,8 @@ function issueStatusForm(i) {
     if (issueStatusDrafts.get(i.id) === value) issueStatusDrafts.delete(i.id);
     issueSay(r.json && r.json.unchanged
       ? 'The status is already ' + issueStatusLabel(i.kind, value) + '.'
-      : 'Status saved: ' + issueStatusLabel(i.kind, value) + '.');
+      : 'Status saved: ' + issueStatusLabel(i.kind, value) + '.' +
+        (i.archivedAt && r.json && r.json.issue && !r.json.issue.archivedAt ? ' The item is not archived any more.' : ''));
     // On the board a new status can be a new column: go there with the card.
     issueFollow = i.id;
     await refreshIssues();
@@ -1982,6 +2124,22 @@ function issueStatusForm(i) {
     refresh();
   } }, ['Save status']);
   return el('div', { class: 'issue-status-form' }, [el('label', { for: id }, ['Status']), sel, save]);
+}
+
+// The CVSS estimate in the field list: the score, its level, and what it was
+// worked out from. The calculator gets the vector in the part of the address
+// after "#", which a browser does not send, and nothing in it names the item.
+function cvssWords(c, id) {
+  const level = c.score >= 9 ? 'critical' : c.score >= 7 ? 'high' : c.score >= 4 ? 'medium' : c.score > 0 ? 'low' : 'none';
+  const out = [el('strong', {}, [c.score.toFixed(1)]), ' (' + level + '), '];
+  if (!c.vector) return out.concat(['the score in the severity text.']);
+  return out.concat([
+    c.from === 'vector' ? 'from the vector ' : 'from the vector in the severity text, ', el('code', {}, [c.vector]), '. ',
+    el('a', {
+      href: 'https://www.first.org/cvss/calculator/' + (c.vector.startsWith('CVSS:3.0/') ? '3-0' : '3-1') + '#' + c.vector,
+      target: '_blank', rel: 'noopener noreferrer', 'data-focus-key': 'cvss:' + id,
+    }, ['Open in the CVSS calculator ↗']),
+  ]);
 }
 
 function issueFieldList(i) {
@@ -2023,6 +2181,10 @@ function issueFieldList(i) {
       // Only `true` is ever stored (lib/issues.js cleanBool), and the loop
       // skips a falsy value, so this branch only ever says yes.
       dd = el('dd', {}, ['Yes']);
+    } else if (type === 'cvss') {
+      dd = el('dd', {}, cvssWords(v, i.id));
+    } else if (type === 'day') {
+      dd = el('dd', {}, [new Date(v).toLocaleDateString()]);
     } else {
       dd = el('dd', {}, [v]);
     }
@@ -2070,7 +2232,7 @@ function syncIssueSessionBar(count) {
 function showIssuesForCard(card) {
   state.issueSession = { id: card.id, label: card.headline || card.autoTitle || card.projectLabel || 'this session' };
   setView('issues');
-  renderIssues(true);
+  showIssueHalf(true);
   const bar = document.getElementById('issueSessionBar');
   if (bar) document.getElementById('issueSessionClear').focus();
 }
@@ -2260,6 +2422,9 @@ function issueNode(i) {
       i.triage ? badge('triage', ['⚑ Needs triage']) : null,
       badge('issue-status st-' + i.status, [issueStatusLabel(i.kind, i.status)]),
       sev,
+      // "est." is in the badge, not only in its title: the number is a
+      // session's or the user's own, not a published score.
+      i.cvssEstimate ? badge('cvss', ['CVSS est. ' + i.cvssEstimate.score.toFixed(1)]) : null,
       bounty,
       cve,
       where ? badge('', [where]) : null,
@@ -2374,6 +2539,9 @@ async function moveIssue(id, colKey, follow) {
   }
   drafts.forEach(([m, before]) => { if (m.get(id) === before) m.delete(id); });
   const now = Object.assign({}, i, r.json && r.json.issue);
+  // Not in the answer when the move took the item out of the archive.
+  const restored = !!i.archivedAt && !(r.json && r.json.issue && r.json.issue.archivedAt);
+  if (restored) delete now.archivedAt;
   // Into state before the refresh lands, so a second move in between starts
   // from the new status.
   state.issues = state.issues.map((x) => (x.id === id ? Object.assign({}, x, { status: now.status }) : x));
@@ -2384,7 +2552,8 @@ async function moveIssue(id, colKey, follow) {
   // is saying when focus moves.
   issueSay(r.json && r.json.unchanged ? name + ' is already in ' + col.label + '. Nothing changed.'
     : 'Moved ' + name + ' to ' + col.label + '. Status: ' + issueStatusLabel(now.kind, now.status) + '.' +
-      (issueMatches(now) ? ''
+      (restored ? ' It is not archived any more.'
+        : issueMatches(now) ? ''
         : state.issueStatus === 'open' && issueIsDone(now) ? ' It is not shown while the Status filter is on Open.'
           : ' Your filters hide it now.'));
   refresh();
@@ -2584,6 +2753,12 @@ function openIssueEdit(i) {
   (state.issueMeta.severities || []).forEach((s) => sevSel.appendChild(el('option', { value: s.key }, [s.label])));
   sevSel.value = i.severityLevel || '';
   document.getElementById('issueEditSeverityHint').textContent = i.severity ? 'Severity text: ' + i.severity : '';
+  set('issueEditCvss', i.cvss);
+  const est = i.cvssEstimate;
+  document.getElementById('issueEditCvssHint').textContent = !est
+    ? 'Such as CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N. The dashboard works out the score from it.'
+    : est.from === 'vector' ? 'The score of this vector is ' + est.score.toFixed(1) + '.'
+      : 'Empty: the estimate of ' + est.score.toFixed(1) + ' comes from the severity text' + (est.vector ? ' (' + est.vector + ')' : '') + '.';
   set('issueEditTriage', i.triage);
   set('issueEditChannel', i.channel);
   set('issueEditChannelUrl', i.channelUrl);
@@ -2620,7 +2795,7 @@ function readIssueForm() {
   const v = (id) => document.getElementById(id).value;
   return {
     title: v('issueEditName'), status: v('issueEditStatus'), repo: v('issueEditRepo'), slug: v('issueEditSlug'),
-    severityLevel: v('issueEditSeverityLevel'), triage: v('issueEditTriage'),
+    severityLevel: v('issueEditSeverityLevel'), cvss: v('issueEditCvss'), triage: v('issueEditTriage'),
     channel: v('issueEditChannel'), channelUrl: v('issueEditChannelUrl'), bounty: v('issueEditBounty'),
     bountyProgram: v('issueEditBountyProgram'), bountyUrl: v('issueEditBountyUrl'),
     cveEligible: document.getElementById('issueEditCveEligible').checked,
@@ -2671,7 +2846,7 @@ async function saveIssueEdit(e) {
     const target = /^title/.test(msg) ? 'issueEditName' : /^repo/.test(msg) ? 'issueEditRepo'
       : /^slug/.test(msg) ? 'issueEditSlug' : /bountyUrl/.test(msg) ? 'issueEditBountyUrl'
       : /^bountyProgram/.test(msg) ? 'issueEditBountyProgram'
-      : /^triage/.test(msg) ? 'issueEditTriage'
+      : /^triage/.test(msg) ? 'issueEditTriage' : /^cvss/.test(msg) ? 'issueEditCvss'
       : /channelUrl/.test(msg) ? 'issueEditChannelUrl' : /^channel/.test(msg) ? 'issueEditChannel'
       : /^cveEligible/.test(msg) ? 'issueEditCveEligible' : /^cve/.test(msg) ? 'issueEditCve'
       : /^fixedIn/.test(msg) ? 'issueEditFixedIn'
@@ -2696,7 +2871,8 @@ async function saveIssueEdit(e) {
   // The controls' starting values are synced in setView(), not here: this runs
   // before loadPrefs() has read the remembered filters.
   kindSel.addEventListener('change', () => { state.issueKind = kindSel.value; savePrefs(); renderIssues(); });
-  statusSel.addEventListener('change', () => { state.issueStatus = statusSel.value; savePrefs(); renderIssues(); });
+  statusSel.addEventListener('change', () => { state.issueStatus = statusSel.value; savePrefs(); showIssueHalf(); });
+  document.getElementById('issueArchiveFinished').addEventListener('click', archiveFinishedIssues);
   const projectSel = document.getElementById('issueProject');
   const bountySel = document.getElementById('issueBounty');
   const sortSel = document.getElementById('issueSort');
@@ -2706,7 +2882,7 @@ async function saveIssueEdit(e) {
   cveSel.addEventListener('change', () => { state.issueCve = cveSel.value; savePrefs(); renderIssues(); });
   document.getElementById('issueSessionClear').addEventListener('click', () => {
     state.issueSession = null;
-    renderIssues(true);
+    showIssueHalf(true);
     issueSay('Showing all items with your filters.');
     document.getElementById('issuesSection').focus();
   });

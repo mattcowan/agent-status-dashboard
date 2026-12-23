@@ -177,6 +177,7 @@ node bin/status.js issue set gb-combobox-enter --add-pr-url "https://…"   # on
 node bin/status.js issue list [--kind bug|upstream|security] [--json]
 node bin/status.js issue list --sort severity      # or bounty; the default is updated
 node bin/status.js issue list --project searchwp --bounty eligible
+node bin/status.js issue list --archived           # the items you archived
 node bin/status.js issue show gb-combobox-enter    # the item as JSON
 node bin/status.js issue prompt gb-combobox-enter  # the starter prompt only
 node bin/status.js issue statuses                  # the status keys per kind
@@ -898,7 +899,8 @@ because shell quoting changes line breaks and quotes. Keys can be camelCase
 | `title`, `status` | The status must be one of the kind's statuses (`issue statuses`). The default is `found`. |
 | `repo` | A GitHub `owner/repo`. The issue and pull request links use it. |
 | `slug` | The plugin, theme or package slug, such as `searchwp` or `@wordpress/components`. The **Project** filter uses it when there is no `repo`. |
-| `severityLevel` | `critical`, `high`, `medium`, `low` or `info`. The **Severity** sort uses it. If it is not set, the level comes from `severity`: the most severe level word before any `(`, or a CVSS score. |
+| `severityLevel` | `critical`, `high`, `medium`, `low` or `info`. The **Severity** sort uses it. If it is not set, the level comes from `severity`: the most severe level word before any `(`, or a CVSS score. A `cvss` vector comes before the text. |
+| `cvss` | A CVSS 3.1 vector, such as `AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N`. The tab shows the score as an estimate. See [The CVSS estimate](#the-cvss-estimate). |
 | `bounty` | Bug bounty eligibility: `eligible`, `maybe` (check the program rules) or `ineligible`. Not set means "not assessed". |
 | `bountyProgram`, `bountyUrl`, `bountyNotes` | The program, the link to its rules, and why the item is or is not eligible. |
 | `cveEligible` | `true` when a CNA (such as Wordfence, Patchstack, WPScan or GitHub) would assign a CVE to the find. The words `yes` and `no` also work. `no` or `false` clears the field. Any other value is an error. |
@@ -934,7 +936,8 @@ shows the items marked CVE eligible, `--cve hunt` shows those with no `cve`
 yet, and `--cve unmarked` shows the others. In the list, the title of a marked
 item starts with `⚑`.
 
-There is no `issue delete`. Only you can delete an item, from the tab.
+There is no `issue delete` and no command to archive an item. Only you can
+delete or archive an item, from the tab.
 
 ### Pull request links
 
@@ -995,6 +998,56 @@ where it left off, card text and your note):
 node bin/status.js issue notes example-item
 ```
 
+### The CVSS estimate
+
+An item can show an estimated CVSS score, such as **CVSS est. 6.5**. The
+dashboard uses CVSS 3.1. The score comes from the first of these that the item
+has:
+
+1. The vector in the `cvss` field.
+2. A full CVSS 3.1 or 3.0 vector in the `severity` text.
+3. A score in the `severity` text, such as "CVSS 3.1 6.5".
+
+If the item has none of these, it shows no score. The dashboard does not guess
+a score from the class or from the access level.
+
+The number is an estimate by you or by a session. The project or the CNA that
+publishes the vulnerability can set a different score. An open item shows the
+vector, and a link that opens it in the calculator of FIRST. The link holds
+only the vector.
+
+To set the vector, use **Edit**, or this command:
+
+```sh
+node bin/status.js issue set example-item --cvss "AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+```
+
+A vector of CVSS 4.0 or 2.0, or a score alone, gives an error in this field. If
+the item has no `severityLevel`, the vector also sets the level that the
+**Severity** sort uses.
+
+### The archive of items
+
+When work on an item is finished, you can put it in the archive. It then goes
+out of the list, the board, the counts and the **Issues: N** buttons. Nothing is
+deleted.
+
+- **Archive** on an open item archives that item.
+- **Archive finished (N)**, next to the filters, archives all finished items
+  that match your filters. It ignores the **Status** filter. It first asks you,
+  and shows how many items of each status it archives.
+
+Finished means **Merged**, **Closed**, **Disclosed** or **Fixed**. A **Fixed**
+security report can still need a disclosure, so look at the numbers before you
+select **OK**. An item with a triage mark cannot go in the archive.
+
+To see the archived items, set **Status** to **Archived**. **Restore** puts an
+item back. An archived item also comes back by itself when its status changes to
+one that is not finished, or when it gets a triage mark. A note or a session
+link does not bring it back.
+
+`status.js search` finds archived items and shows `archived` after the status.
+
 ### What the tab shows
 
 The tab has two layouts. **List** shows each item as a row. **Board** shows
@@ -1002,8 +1055,8 @@ each item as a card in a column (see [The board of items](#the-board-of-items)).
 The two buttons are next to the heading, and your choice is remembered.
 
 In the list, select a row to open it. The row shows the kind, the
-title, the status, the severity level, the bug bounty state and the
-repository. A row also shows **⚑ Needs triage** when `triage` is set, and
+title, the status, the severity level, the CVSS estimate, the bug bounty state
+and the repository. A row also shows **⚑ Needs triage** when `triage` is set, and
 **CVE eligible** when `cveEligible` is set and `cve` is empty. When `cve` is
 set, the row shows the CVE id. When the item has pull request links, the row
 shows how many, such as **2 PRs**. An open item shows:
@@ -1025,7 +1078,8 @@ shows how many, such as **2 PRs**. An open item shows:
     text in a public issue or pull request.
 - **Open draft in VS Code**, when `draftPath` is an absolute path. The
   browser can ask you to allow the `vscode:` link the first time.
-- **Copy starter prompt**, **Edit** and **Delete**.
+- **Copy starter prompt**, **Edit**, **Archive** (on a finished item) and
+  **Delete**.
 - **Status** and **Save status**.
 - All the fields that are set.
 - **Sessions**: each session that worked on the item, with its role, card
@@ -1039,8 +1093,8 @@ shows how many, such as **2 PRs**. An open item shows:
 - The history.
 
 A session card on the **Board** tab shows **Issues: N** when N items link to
-its session. N counts every linked item, in any status, also an item that the
-session only changed.
+its session. N counts every linked item that is not archived, in any status,
+also an item that the session only changed.
 Select it to see only those items on the Issues tab. A bar above the list says
 that the other filters are off. Select **Show all items** to go back to your
 filters. This view is not remembered.
@@ -1049,7 +1103,7 @@ The copied issue and report text leaves out where the bug was found, local
 paths and local workarounds. Read the text before you paste it.
 
 **Edit** opens a form in five groups: **Item** (title, status, severity, the
-triage mark), **Where** (repository, slug), **Reporting** (reporting channel
+CVSS vector, the triage mark), **Where** (repository, slug), **Reporting** (reporting channel
 and its link, bug bounty, **CVE eligible**, CVE id, fixed version), **Links**
 (issue, pull requests, advisory) and **Notes**. **Save** and **Cancel** stay at
 the bottom of the form while it scrolls. To close the form without a save,
@@ -1060,10 +1114,12 @@ The **Kind**, **Status**, **Project**, **Bug bounty**, **CVE** and **Search**
 controls filter the list and the board. **Project** lists each repository, or
 each slug when an item has no repository. **Status** starts at **Open**.
 **Status** also has
-**Needs triage**, which shows the marked items of every status. **CVE** has
+**Needs triage**, which shows the marked items of every status, and
+**Archived**, which shows only the archived items. **CVE** has
 **CVE eligible**, **Eligible, no CVE yet** and **Not marked eligible**.
 **Sort** puts the list, and each column of the board, in
-order of the last change, of severity (most severe first), or of bug bounty
+order of the last change, of severity (most severe first, and in one level the
+highest CVSS estimate first), or of bug bounty
 (eligible first, then severity). Your choices are remembered, except Search.
 
 ### The board of items
@@ -1259,8 +1315,8 @@ module.exports.activate = function (api) {
 | `api.read.card(id)` | One card from the board or the archive, or `null`. |
 | `api.read.columns()` | The columns, in board order. |
 | `api.read.projects()` | One row for each project folder. |
-| `api.read.issues()` | The items of the Issues tab. |
-| `api.read.issue(id)` | One item, or `null`. |
+| `api.read.issues()` | The items of the Issues tab, without the archived ones. |
+| `api.read.issue(id)` | One item, or `null`. It also finds an archived item, which has `archivedAt`. |
 | `api.read.issueNotes(id)` | The linked sessions of one item, with their card text. |
 | `api.read.issueMeta()` | The status, severity and bounty tables. |
 | `api.read.settings()` | All the server settings. The permissions of each extension are included. |

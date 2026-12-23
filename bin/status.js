@@ -20,6 +20,7 @@
 //   issue set <id> [--status …] [--note "…"] [--file patch.json] [--<field> …]
 //   issue set <id> --triage "dead reporting link"  -> flag for a person; --triage "" clears
 //   issue set <id> --cve-eligible yes|no           -> a CNA would assign a CVE
+//   issue set <id> --cvss "AV:N/AC:L/…"             -> the CVSS 3.1 vector; the tab shows the score
 //   issue set <id> --add-pr-url "https://…"        -> one more pull request link (#49);
 //                                           --pr-url changes the first link only,
 //                                           --pr-urls "a b" replaces the whole list
@@ -33,6 +34,7 @@
 //                                           reviewed, reported, mentioned (default)
 //   issue add|set … --role fixing        -> the same link, in the same write
 //   issue notes <id> [--json]            -> each linked session's card text
+//   issue list --archived                -> the items the user archived, instead of the others
 //   issue show <id>                      -> the item as JSON
 //   issue prompt <id>                    -> the item's starter prompt only
 //   issue statuses                       -> the status keys for each kind
@@ -436,7 +438,7 @@ async function claudeEnd() {
 
 // One-line fields a flag may set. Multi-line fields go through --file.
 const ISSUE_FLAG_FIELDS = ['kind', 'title', 'repo', 'repoUrl', 'product', 'slug', 'foundIn', 'severity',
-  'severityLevel', 'bounty', 'bountyProgram', 'bountyUrl',
+  'severityLevel', 'cvss', 'bounty', 'bountyProgram', 'bountyUrl',
   'class', 'auth', 'cve', 'cveEligible', 'trackingId', 'fixedIn', 'reportedAt', 'deadline', 'status', 'note',
   'draftPath', 'localRepo', 'issueUrl', 'prUrl', 'advisoryUrl', 'channel', 'channelUrl', 'triage', 'id',
   // The pull request list (issue #49). prUrls is one flag with a space between
@@ -595,7 +597,8 @@ async function issueCommand() {
   }
 
   if (sub === 'list' || sub === 'statuses') {
-    const r = await request('GET', '/api/issues');
+    const archived = sub === 'list' && args.archived !== undefined;
+    const r = await request('GET', '/api/issues' + (archived ? '?archived=1' : ''));
     if (!r.ok || !r.json) fail('could not read the issues (HTTP ' + r.status + ').');
     if (sub === 'statuses') {
       for (const kind of r.json.kinds) {
@@ -637,6 +640,11 @@ async function issueCommand() {
         i.repo || i.slug || i.product || '-', (i.triage ? '⚑ ' : '') + i.title].join('\t') + '\n');
     }
     if (!list.length) process.stdout.write('(no items)\n');
+    // On stderr, so a script that reads the rows is not given one more. A
+    // session that looks for an earlier item must know that there are others.
+    if (!archived && r.json.archivedCount) {
+      process.stderr.write('[status] ' + r.json.archivedCount + ' archived left out (issue list --archived shows them)\n');
+    }
     process.exit(0);
   }
 
@@ -752,7 +760,7 @@ function localDay(iso) {
 
 function searchLine(r) {
   const state = r.kind === 'card' ? (r.archived ? 'archived' : r.column)
-    : r.kind === 'issue' ? r.issueKind + ', ' + r.status
+    : r.kind === 'issue' ? r.issueKind + ', ' + r.status + (r.archived ? ', archived' : '')
       : r.sessions + (r.sessions === 1 ? ' session' : ' sessions');
   // A project's only id is its folder, which has its own column.
   return [r.kind, r.kind === 'project' ? '' : r.id, r.at ? localDay(r.at) : '', state, r.project || r.repo || '']
