@@ -1376,13 +1376,13 @@ Dashboard.extend('<name>', (api) => {
 | `api.request(method, path, body)` | Calls a route of the extension. Returns `{ status, ok, json }`. |
 | `api.stream(path, body, onEvent, signal)` | Sends a `POST` to a route of the extension, and reads its server-sent events. |
 | `api.dashboard(method, path, body)` | Calls a route of the dashboard, with the rights of the user. Use it only for a change that the user asks for with a click. |
-| `api.state()` | The cards, columns and items that the page has now, security items included. Do not change them. |
+| `api.state()` | The cards, columns and items that the page has now, security items included. Do not change them. The cards on the board do not have their history or their list of edited files. To get them, use `api.dashboard('POST', '/api/card-details', { ids: [id] })`. |
 | `api.refresh()` | Gets the board again. |
 | `api.redraw()` | Draws the board and the Issues list again from the data that the page has. |
 | `api.showCard(id)` | Goes to a card on the board or in the archive, and puts focus on it. Returns a promise for `{ shown: true, where }`, or for `{ shown: false, why }` when the page does not show that card. If a side panel covers the card, the page closes the panel. |
 | `api.addTab({ id, label, render, onShow })` | Adds a tab. `render(panel)` runs one time. `onShow()` runs each time the tab opens. Returns `{ panel, setCount(n), show() }`. |
 | `api.addPanel({ id, label, title, render, onOpen, onClose })` | Adds a panel at the right side, with a button in the top bar. `render(body)` runs one time. Returns `{ body, open(), close(), isOpen() }`. |
-| `api.cardBadge(fn)` | `fn({ card, archived })` returns an element for the badge row of a card, or nothing. |
+| `api.cardBadge(fn)` | `fn({ card, archived })` returns an element for the badge row of a card, or nothing. A card on the board has the same fields as in `api.state()`. |
 | `api.issueBadge(fn)` | `fn({ issue })` returns an element for the closed row of an item, or nothing. The row is one control, so do not put a button or a link in the element. |
 | `api.issueSection(fn)` | `fn({ issue })` returns an element for an open item, or nothing. |
 | `api.onRefresh(fn)` | `fn()` runs after each refresh of the board. |
@@ -1505,6 +1505,15 @@ these limits:
 - Each hook reads the transcript one time, from the end. It stops when it has
   the data that it needs. Thus a hook usually reads only the last part of a
   long transcript.
+
+The page gets the board again after each change and at regular intervals. To
+keep this answer small, the page asks for `GET /api/board?light=1`. In this
+answer, a card does not have its history or its list of edited files. It has
+`historyCount`, `externalEditCount` and `listsKey` instead. When you open a card,
+the page gets the two lists of that card with `POST /api/card-details` and the
+body `{"ids":["…"]}`. This answer has the lists and their `listsKey`. The key
+changes when one of the two lists changes, and only then does the page get them
+again. Without `light=1`, `GET /api/board` returns the full cards.
 
 The server writes its messages to `data/server.log`. When the CLI starts the
 server and the log is 1 MB or larger, the CLI renames the log to
