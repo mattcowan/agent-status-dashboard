@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const cvss = require('../lib/cvss');
-const { cleanPatch, cvssEstimate, effectiveSeverity } = require('../lib/issues');
+const { cleanPatch, cvssEstimate, effectiveSeverity, loadIssue } = require('../lib/issues');
 
 const V31 = (s) => 'CVSS:3.1/' + s;
 
@@ -51,6 +51,10 @@ test('the field takes a vector in the forms people paste, and refuses the rest b
   assert.match(set('AV:N/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N').error, /AV is there twice/);
   assert.match(set('CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N').error, /only CVSS 3\.1/);
   assert.ok(set('constructor:N/__proto__:N').error);
+  // A line break used to throw, and a throw while the file loads stops the server.
+  assert.strictEqual(set('CVSS:3.1/AV:N/AC:L/PR:L/\r\nUI:N/S:U/C:H/I:N/A:N\u2028').issue.cvss, stored, 'copied with a line break in it');
+  assert.match(set('AV:N/\nAC:L').error, /are missing/);
+  assert.match(loadIssue('one-item', { kind: 'security', title: 't', status: 'found', cvss: 'AV:N/\nAC:L' }).dropped.join(), /^cvss: /);
   const cur = set(stored).issue;
   assert.ok(!('cvss' in cleanPatch(cur, { cvss: '' }).issue), 'empty clears it');
 });
@@ -63,10 +67,14 @@ test('the estimate comes from the field, else from a vector or a score in the se
   assert.strictEqual(est({ severity: 'High (CVSS 3.1 AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H as published)' }).score, 7.8, 'a vector with no number beside it');
   assert.strictEqual(est({ severity: 'Medium, CVSS 3.1 6.5 (AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N) on networks; 4.9 (PR:H) on others.' }).score, 6.5);
   assert.deepStrictEqual(est({ severity: 'CVSS 3.0 6.5' }), { score: 6.5, vector: '', from: 'text' });
+  assert.strictEqual(est({ severity: 'High (CVSS:3.1/C:H/I:N/A:N/AV:N/AC:L/PR:L/UI:N/S:U)' }).score, 6.5, 'in any order, as in the field');
+  assert.strictEqual(est({ severity: 'CVSS:4.0/VC:H/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' }), null);
   // A 2.0 and a 4.0 vector have other metrics, and no 3.1 score.
   assert.strictEqual(est({ severity: 'AV:N/AC:L/Au:N/C:P/I:P/A:P' }), null);
   assert.strictEqual(est({ severity: 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N' }), null);
   assert.strictEqual(est({ severity: 'high' }), null, 'a level is not turned into a number');
+  for (const s of ['High (CVSS version 3.1)', 'CVSS v3.1', 'cvss v3', 'CVSS base v4.0']) assert.strictEqual(est({ severity: s }), null, s + ' is a version');
+  for (const [s, n] of [['CVSS v3.1 8.0', 8], ['CVSS version 3.1, score 8.0', 8], ['CVSS score of 3.1', 3.1], ['CVSS 3.1', 3.1], ['CVSS v3: 9.8', 9.8]]) assert.strictEqual(est({ severity: s }).score, n, s);
   assert.strictEqual(est({}), null);
   assert.strictEqual(cvssEstimate(null), null);
 });

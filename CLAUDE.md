@@ -242,10 +242,17 @@ lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
                      callers must keep the whole list: the search, and
                      securitySessions(), or archiving a security item would
                      show the card of its session to an extension without
-                     the readSecurity grant.
+                     the readSecurity grant. For the same reason every write
+                     of the history goes through capHistory(), which never
+                     drops the last line that names a session.
+                     The page sends the updatedAt of each item it showed
+                     (`seen`), and setArchived() skips an item that changed
+                     since: the user said yes to the items in the question.
                      The page holds one half at a time (issuesArchivedShown);
                      a change of filter that needs the other half goes
-                     through showIssueHalf(), not renderIssues().
+                     through showIssueHalf(), not renderIssues(). An item
+                     that is not in state.issues is therefore not a deleted
+                     item (settleIssueDrafts()).
 lib/cvss.js          CVSS 3.1 base score from a vector, pure. The item stores
                      the vector only (`cvss`); cvssEstimate() in
                      lib/issues.js works out the score at read time, from the

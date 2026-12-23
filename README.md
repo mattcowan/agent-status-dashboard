@@ -1012,9 +1012,9 @@ If the item has none of these, it shows no score. The dashboard does not guess
 a score from the class or from the access level.
 
 The number is an estimate by you or by a session. The project or the CNA that
-publishes the vulnerability can set a different score. An open item shows the
-vector, and a link that opens it in the calculator of FIRST. The link holds
-only the vector.
+publishes the vulnerability can set a different score. If the score comes from
+a vector, an open item shows the vector, and a link that opens it in the
+calculator of FIRST. The link holds only the vector.
 
 To set the vector, use **Edit**, or this command:
 
@@ -1039,7 +1039,9 @@ deleted.
 
 Finished means **Merged**, **Closed**, **Disclosed** or **Fixed**. A **Fixed**
 security report can still need a disclosure, so look at the numbers before you
-select **OK**. An item with a triage mark cannot go in the archive.
+select **OK**. An item with a triage mark cannot go in the archive. If an item
+changed after you saw it, the dashboard does not archive it, and a message says
+so.
 
 To see the archived items, set **Status** to **Archived**. **Restore** puts an
 item back. An archived item also comes back by itself when its status changes to

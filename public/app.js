@@ -442,14 +442,17 @@ function relTime(iso) {
 // a new one on every call, and the Issues tab prints a time for each history
 // line of each item: with 230 items that was a third of the time of a draw.
 // A formatter keeps the time zone it was made in, so a page that is open while
-// the computer moves to another zone needs new ones; the offset is how that
-// shows.
+// the computer moves to another zone needs new ones. The offsets of January and
+// July are how that shows: today's alone is the same in Phoenix and in Denver in
+// winter. Not the name of the zone, because reading it makes a formatter each
+// time, which is the cost this is here to avoid.
 let clockFormats = null;
 function clockFormat(which) {
-  const offset = new Date().getTimezoneOffset();
-  if (!clockFormats || clockFormats.offset !== offset) {
+  const year = new Date().getFullYear();
+  const zone = new Date(year, 0, 1).getTimezoneOffset() + ',' + new Date(year, 6, 1).getTimezoneOffset();
+  if (!clockFormats || clockFormats.zone !== zone) {
     clockFormats = {
-      offset: offset,
+      zone: zone,
       time: new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }),
       day: new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' }),
     };
@@ -1611,6 +1614,23 @@ function showIssueHalf(force) {
   if (issuesArchivedShown === issueWantsArchive()) renderIssues(force); else refreshIssues();
 }
 
+// Drop the unsaved choices that now match the server: a status that is the
+// item's status, a column that is the item's column. A choice equal to the
+// server's stays while a save for that item is in flight, and when this answer
+// was requested before the item's last save ended.
+//
+// A choice for an item that is not in the answer stays too. The answer is one
+// half of the items, so the item can be in the other half, and a look at the
+// archive must not lose a choice (PR #95 review). When the item was deleted, the
+// entry stays behind and nothing draws it.
+function settleIssueDrafts(drafts, byId, valueOf, seq) {
+  for (const [id, v] of drafts) {
+    const it = byId.get(id);
+    const stale = seq <= (issueStatusSaveEnds.get(id) || 0);
+    if (it && valueOf(it) === v && !issueStatusSaving.has(id) && !stale) drafts.delete(id);
+  }
+}
+
 async function refreshIssues() {
   const seq = ++issuesRequestSeq;
   const archived = issueWantsArchive();
@@ -1636,21 +1656,9 @@ async function refreshIssues() {
     severities: Array.isArray(r.json.severities) ? r.json.severities : [],
     bounty: Array.isArray(r.json.bounty) ? r.json.bounty : [],
   };
-  // Drop unsaved choices for items that are gone (deleted in another tab or by
-  // the CLI) or that now match the server: a status that is the item's status,
-  // a column that is the item's column. A choice equal to the server's stays
-  // while a save for that item is in flight, and when this response was
-  // requested before the item's last save ended.
   const byId = new Map(state.issues.map((x) => [x.id, x]));
-  const settle = (drafts, valueOf) => {
-    for (const [id, v] of drafts) {
-      const it = byId.get(id);
-      const stale = seq <= (issueStatusSaveEnds.get(id) || 0);
-      if (!it || (valueOf(it) === v && !issueStatusSaving.has(id) && !stale)) drafts.delete(id);
-    }
-  };
-  settle(issueStatusDrafts, (it) => it.status);
-  settle(issueMoveDrafts, (it) => (issueColumnOf(it) || {}).key);
+  settleIssueDrafts(issueStatusDrafts, byId, (it) => it.status, seq);
+  settleIssueDrafts(issueMoveDrafts, byId, (it) => (issueColumnOf(it) || {}).key, seq);
   state.issuesLoaded = true;
   renderIssueStatusFilter();
   renderIssueProjectFilter();
@@ -1786,8 +1794,12 @@ function issueStatusCounts(items) {
 // Send the change for exactly these items, and say what came of it.
 async function setIssuesArchived(items, archived) {
   let r;
+  // Which version of each item the user saw. The server leaves an item that
+  // changed since then as it is.
+  const seen = {};
+  items.forEach((i) => { seen[i.id] = i.updatedAt || ''; });
   try {
-    r = await api('POST', '/api/issues-archive', { ids: items.map((i) => i.id), archived: archived, by: 'dashboard' });
+    r = await api('POST', '/api/issues-archive', { ids: items.map((i) => i.id), seen: seen, archived: archived, by: 'dashboard' });
   } catch (_) { r = null; }
   if (!r) {
     issueSay('The dashboard server did not answer. The archive may not have changed. Refresh the page to see it.');
@@ -2543,8 +2555,13 @@ async function moveIssue(id, colKey, follow) {
   const restored = !!i.archivedAt && !(r.json && r.json.issue && r.json.issue.archivedAt);
   if (restored) delete now.archivedAt;
   // Into state before the refresh lands, so a second move in between starts
-  // from the new status.
-  state.issues = state.issues.map((x) => (x.id === id ? Object.assign({}, x, { status: now.status }) : x));
+  // from the new status, and a redraw does not show a restored item as archived.
+  state.issues = state.issues.map((x) => {
+    if (x.id !== id) return x;
+    const moved = Object.assign({}, x, { status: now.status });
+    if (restored) delete moved.archivedAt;
+    return moved;
+  });
   if (follow) issueFollow = id;
   await refreshIssues();
   issueFollow = '';

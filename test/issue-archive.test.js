@@ -38,6 +38,8 @@ const fresh = () => {
   return s;
 };
 const ids = (list) => list.map((i) => i.id).sort();
+// What the page sends with the ids: the version of each item that it showed.
+const seenOf = (s, list) => Object.fromEntries(list.map((id) => [id, s.get(id) ? s.get(id).updatedAt : '']));
 const call = async (method, at, body, headers) => {
   const res = await fetch(base + at, { method: method, headers: Object.assign({ 'content-type': 'application/json' }, headers), body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, json: await res.json().catch(() => null) };
@@ -107,6 +109,43 @@ test('an archived item that needs work comes back by itself; a note or a link le
   assert.deepStrictEqual(ids(s.list({ archived: true })), ['done', 'link', 'note']);
 });
 
+test('an item that changed after the user saw it is left as it is, also when it could still go in', () => {
+  const s = fresh();
+  for (const id of ['same', 'moved', 'noted', 'gone', 'dated']) add(s, id, 'security', 'disclosed');
+  delete s.items.dated.updatedAt;
+  const seen = Object.assign(seenOf(s, ['same', 'moved', 'noted', 'gone']), { dated: '' });
+  for (const id of Object.keys(s.items)) if (s.items[id].updatedAt) s.items[id].updatedAt = seen[id] = '2026-12-01T00:00:00.000Z';
+  s.update('moved', { status: 'fixed' }, WHO);
+  s.update('noted', { note: 'the vendor wrote back' }, WHO);
+  s.remove('gone');
+  add(s, 'gone', 'security', 'closed');
+  assert.deepStrictEqual(s.setArchived(Object.keys(seen), true, WHO, seen), { changed: ['same', 'dated'], skipped: ['moved', 'noted', 'gone'] });
+});
+
+test('a full history never loses the last line that names a session', () => {
+  const s = fresh();
+  add(s, 'one', 'security', 'fixed');
+  s.items.one.history = [{ at: '2026-12-01T00:00:00Z', text: 'x', session: 'only-here' }, { at: '2026-12-01T00:00:01Z', text: 'x', session: 'twice' }]
+    .concat(Array.from({ length: 98 }, () => ({ at: '2026-12-01T00:00:02Z', text: 'x', session: 'twice' })));
+  const linked = () => issues.sessionLinks(s.get('one')).map((r) => r.session).sort();
+  s.setArchived(['one'], true, WHO);
+  s.setArchived(['one'], false, WHO);
+  s.update('one', { note: 'n' }, WHO);
+  s.link('one', { session: 'linked', role: 'reviewed' }, WHO);
+  assert.strictEqual(s.get('one').history.length, 100);
+  assert.deepStrictEqual(linked(), ['linked', 'only-here', 'twice']);
+  assert.deepStrictEqual(s.get('one').history.slice(-4).map((h) => h.text), ['Archived', 'Restored from the archive', 'n', s.get('one').history.at(-1).text]);
+  // Each line with a session of its own: all stay, and the newest line too.
+  s.items.one.history = Array.from({ length: 100 }, (_, n) => ({ at: '2026-12-01T00:00:00Z', text: 'x', session: 's-' + n }));
+  s.setArchived(['one'], true, WHO);
+  s.setArchived(['one'], false, WHO);
+  assert.strictEqual(s.get('one').history.at(-1).text, 'Restored from the archive');
+  assert.strictEqual(new Set(s.get('one').history.map((h) => h.session).filter(Boolean)).size, 100);
+  assert.strictEqual(s.get('one').history.length, 101, 'and it does not grow with each write');
+  const raw = Object.assign({}, s.get('one'));
+  assert.strictEqual(loadIssue('one', raw).issue.history.length, 101, 'the same after a restart');
+});
+
 test('a patch cannot archive an item, or take it out', () => {
   const s = fresh();
   add(s, 'one', 'bug', 'closed');
@@ -144,7 +183,10 @@ test('the list leaves the archived items out unless they are asked for, and says
   add(items, 'open-one', 'bug', 'found');
   add(items, 'fixed-one', 'security', 'fixed', { cvss: 'AV:N/AC:L/PR:L/UI:N/S:C/C:L/I:L/A:N' });
   add(items, 'merged-one', 'upstream', 'merged');
-  const r = await call('POST', '/api/issues-archive', { ids: ['fixed-one', 'open-one'], archived: true, by: 'dashboard' });
+  const both = ['fixed-one', 'open-one'];
+  const old = await call('POST', '/api/issues-archive', { ids: ['fixed-one'], seen: { 'fixed-one': '2026-01-01T00:00:00.000Z' }, archived: true, by: 'dashboard' });
+  assert.deepStrictEqual(old.json, { changed: [], skipped: ['fixed-one'] }, 'the page showed an older version');
+  const r = await call('POST', '/api/issues-archive', { ids: both, seen: seenOf(items, both), archived: true, by: 'dashboard' });
   assert.deepStrictEqual(r.json, { changed: ['fixed-one'], skipped: ['open-one'] });
   const live = (await call('GET', '/api/issues')).json;
   assert.deepStrictEqual(ids(live.issues), ['merged-one', 'open-one']);
@@ -157,11 +199,19 @@ test('the list leaves the archived items out unless they are asked for, and says
   assert.strictEqual((await call('GET', '/api/board')).json.counts.issues, 1, 'the open ones');
 });
 
-test('the route refuses what is not a list of ids with a yes or no, and another origin', async () => {
-  for (const body of [{}, { ids: [], archived: true }, { ids: 'fixed-one', archived: false }, { ids: [1], archived: false }, { ids: ['fixed-one'] }, { ids: ['fixed-one'], archived: 'no' }]) {
-    assert.strictEqual((await call('POST', '/api/issues-archive', body)).status, 400, JSON.stringify(body));
+test('the route refuses what is not a list of ids with a yes or no and the version seen, and another origin', async () => {
+  const seen = seenOf(items, ['fixed-one']);
+  for (const [body, why] of [
+    [{}, /^ids/], [{ ids: [], archived: true, seen: seen }, /^ids/], [{ ids: 'fixed-one', archived: false, seen: seen }, /^ids/], [{ ids: [1], archived: false, seen: seen }, /^ids/],
+    [{ ids: ['fixed-one'], seen: seen }, /^archived/], [{ ids: ['fixed-one'], archived: 'no', seen: seen }, /^archived/],
+    [{ ids: ['fixed-one'], archived: false }, /^seen/], [{ ids: ['fixed-one'], archived: false, seen: [] }, /^seen/], [{ ids: ['fixed-one', 'open-one'], archived: false, seen: seen }, /^seen/],
+    [{ ids: ['constructor'], archived: false, seen: {} }, /^seen/],
+  ]) {
+    const r = await call('POST', '/api/issues-archive', body);
+    assert.strictEqual(r.status, 400, JSON.stringify(body));
+    assert.match(r.json.error, why);
   }
-  assert.strictEqual((await call('POST', '/api/issues-archive', { ids: ['fixed-one'], archived: false }, { origin: 'https://example.com' })).status, 403);
+  assert.strictEqual((await call('POST', '/api/issues-archive', { ids: ['fixed-one'], seen: seen, archived: false }, { origin: 'https://example.com' })).status, 403);
   assert.ok(items.get('fixed-one').archivedAt);
 });
 
@@ -208,6 +258,32 @@ test('page: "Archive finished" takes the finished items under every filter but S
   assert.deepStrictEqual(take({ issueStatus: 'archived' }, true), [], 'not in the archive itself');
   assert.deepStrictEqual(take({ issueSession: { id: 's' } }), []);
   assert.deepStrictEqual(take({ issueMeta: { done: META.done, archivable: null } }), [], 'nothing under a server that has no archive');
+});
+
+test('page: a choice that is not saved yet stays while the item is in the other half', () => {
+  const settle = (list, saving) => {
+    const drafts = new Map([['here', 'fixed'], ['same', 'found'], ['other-half', 'verified']]);
+    page(['settleIssueDrafts'], { issueStatusSaveEnds: new Map([['late', 9]]), issueStatusSaving: new Map(saving || []) })
+      .settleIssueDrafts(drafts, new Map(list.map((i) => [i.id, i])), (i) => i.status, 5);
+    return Array.from(drafts.keys());
+  };
+  const list = [{ id: 'here', status: 'found' }, { id: 'same', status: 'found' }];
+  assert.deepStrictEqual(settle(list), ['here', 'other-half'], 'only the one that the server has now goes');
+  assert.deepStrictEqual(settle(list, [['same', 1]]), ['here', 'same', 'other-half'], 'not while a save runs');
+});
+
+test('page: the clock formatters are made again only when the time zone changes', () => {
+  let zone = [420, 420]; // Phoenix; Denver has the same offset in winter
+  let made = 0;
+  class FakeDate { constructor(y, m) { this.m = m; } getFullYear() { return 2026; } getTimezoneOffset() { return zone[this.m === 6 ? 1 : 0]; } }
+  const p = page(['clockFormat'], { clockFormats: null, Date: FakeDate, Intl: { DateTimeFormat: class { constructor() { made += 1; } } } });
+  const first = p.clockFormat('time');
+  assert.strictEqual(p.clockFormat('time'), first);
+  assert.notStrictEqual(p.clockFormat('day'), first);
+  assert.strictEqual(made, 2);
+  zone = [420, 360];
+  assert.notStrictEqual(p.clockFormat('time'), first);
+  assert.strictEqual(made, 4);
 });
 
 test('page: an archived item shows only while Status is on Archived', () => {

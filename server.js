@@ -548,7 +548,11 @@ async function handleApi(req, res, pathname, query) {
       return sendJson(res, 400, { error: 'ids must be a list of item ids.' });
     }
     if (typeof body.archived !== 'boolean') return sendJson(res, 400, { error: 'archived must be true or false.' });
-    return sendJson(res, 200, issueStore.setArchived(ids, body.archived, issueWho(body)));
+    const seen = body.seen;
+    if (!seen || typeof seen !== 'object' || !ids.every((x) => typeof seen[x] === 'string')) {
+      return sendJson(res, 400, { error: 'seen must hold the updatedAt of each item, as it was when you read the item.' });
+    }
+    return sendJson(res, 200, issueStore.setArchived(ids, body.archived, issueWho(body), seen));
   }
   // Session links (issue #54). POST links a session; GET .../notes gives
   // each linked session's card text for `status.js issue notes` and the tab's

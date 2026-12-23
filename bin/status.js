@@ -507,6 +507,14 @@ function prUrlsIgnored(body, issue) {
 const PR_URLS_IGNORED = 'the server did not store the pull request links (--pr-urls, --add-pr-url). It is ' +
   'probably older than this CLI: restart it (stop the process in data/server.pid, then run ensure-server).';
 
+// And for the CVSS vector, which such a server drops the same way.
+function cvssIgnored(body, issue) {
+  return !!(body && typeof body.cvss === 'string' && body.cvss.trim()) && !(issue && issue.cvss);
+}
+
+const CVSS_IGNORED = 'the server did not store the CVSS vector (--cvss). It is probably older than ' +
+  'this CLI: restart it (stop the process in data/server.pid, then run ensure-server).';
+
 // The same three choices as the tab's CVE filter, as a filter callback, or
 // null for anything else. "hunt" is the working list: marked eligible and no
 // CVE id recorded yet. An own-key lookup: a plain `table[choice]` also found
@@ -568,6 +576,10 @@ async function issueCommand() {
           failed++;
           process.stderr.write('[status] ' + r.json.issue.id + ': ' + PR_URLS_IGNORED + '\n');
         }
+        if (cvssIgnored(body, r.json.issue)) {
+          failed++;
+          process.stderr.write('[status] ' + r.json.issue.id + ': ' + CVSS_IGNORED + '\n');
+        }
       } else {
         failed++;
         const title = item && item.title ? ' "' + String(item.title).slice(0, 60) + '"' : '';
@@ -593,6 +605,7 @@ async function issueCommand() {
     process.stdout.write('[status] ' + (r.json.unchanged ? 'no change to ' : 'updated ') + id + ' (' + r.json.issue.status + ')\n');
     if (roleLinkMissing(body, r.json.issue)) fail(id + ': ' + ROLE_IGNORED);
     if (prUrlsIgnored(body, r.json.issue)) fail(id + ': ' + PR_URLS_IGNORED);
+    if (cvssIgnored(body, r.json.issue)) fail(id + ': ' + CVSS_IGNORED);
     process.exit(0);
   }
 
@@ -605,6 +618,16 @@ async function issueCommand() {
         process.stdout.write(kind + ': ' + r.json.statuses[kind].map((s) => s.key + ' (' + s.label + ')').join(', ') + '\n');
       }
       process.exit(0);
+    }
+    // A server from before the archive ignores ?archived=1 and sends every item.
+    if (archived && !Array.isArray(r.json.archivable)) {
+      fail('the server has no archive. It is probably older than this CLI: restart it (stop the process in data/server.pid, then run ensure-server).');
+    }
+    // On stderr and before the output, so that --json has it too and stdout
+    // stays what a script can read. A session that looks for an earlier item
+    // must know that there are others.
+    if (!archived && r.json.archivedCount) {
+      process.stderr.write('[status] ' + r.json.archivedCount + ' archived left out (issue list --archived shows them)\n');
     }
     let list = r.json.issues;
     if (typeof args.kind === 'string') list = list.filter((i) => i.kind === args.kind);
@@ -640,11 +663,6 @@ async function issueCommand() {
         i.repo || i.slug || i.product || '-', (i.triage ? '⚑ ' : '') + i.title].join('\t') + '\n');
     }
     if (!list.length) process.stdout.write('(no items)\n');
-    // On stderr, so a script that reads the rows is not given one more. A
-    // session that looks for an earlier item must know that there are others.
-    if (!archived && r.json.archivedCount) {
-      process.stderr.write('[status] ' + r.json.archivedCount + ' archived left out (issue list --archived shows them)\n');
-    }
     process.exit(0);
   }
 
