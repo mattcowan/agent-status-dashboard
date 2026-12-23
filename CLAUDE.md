@@ -607,7 +607,7 @@ One file, no framework, no build. Conventions in force:
   see `focusedNoteControl()` and the `data-select-id` restore in `render()`.
 - **A card on the page has no `history` and no `externalEdits`.** `refresh()`
   asks for `GET /api/board?light=1`, and `lightCard()` in `server.js` swaps the
-  two lists for `historyCount`, `historyAt` and `externalEditCount`. They were
+  two lists for `historyCount`, `externalEditCount` and `listsKey`. They were
   three quarters of an answer that every tab reads again on every change of any
   session. `loadCardDetails()`, called at the end of `render()`, gets them from
   `POST /api/card-details` for the cards that are open and drawn. Rules to keep:
@@ -615,9 +615,14 @@ One file, no framework, no build. Conventions in force:
     (`fillCardLists()`), and never calls `render()`: that would take focus off
     the control that opened the card, and a failed load would ask and render
     without an end.
-  - The three fields are the key that says "load it again" (`detailKey()`). A
-    list with a new way to change has to move one of them. Both lists change
-    through `Store._log()` today, so `historyAt` moves even at the limits.
+  - `listsKey` says which version of the lists a card has. `listsOf()` makes it
+    from the two lengths and the newest entry of each list, for the board and
+    for the lists alike, and the page keeps the lists under the key they CAME
+    with. So a new way to change a list has to change its length or its newest
+    entry; an edit in the middle of a list would not be seen.
+  - A failed load is shown (`LISTS_FAILED`, or `LISTS_OLD` above the rows the
+    page already had) and tried again only after the next board answer
+    (`detailsFailed`), because `render()` also runs on every filter change.
   - A new field that only an open card shows, and that can be long, belongs in
     `lightCard()` and in `/api/card-details`, not in the board answer.
   - `light=1` is asked for, never the default: a tab that was open before the

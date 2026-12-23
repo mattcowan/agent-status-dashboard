@@ -71,13 +71,24 @@ async function call(method, url, body) {
 }
 const cardOf = (r, id) => r.json.cards.find((c) => c.id === id);
 
-test('light=1 leaves the two lists out and says how long they are and when they changed', async () => {
+test('light=1 leaves the two lists out and says how long they are and which version they are', async () => {
   const card = cardOf(await call('GET', '/api/board?light=1'), 'one');
   assert.ok(!('history' in card) && !('externalEdits' in card));
-  const stored = store.getCard('one');
-  assert.strictEqual(card.historyCount, stored.history.length);
-  assert.strictEqual(card.historyAt, stored.history[stored.history.length - 1].at);
+  assert.strictEqual(card.historyCount, store.getCard('one').history.length);
   assert.strictEqual(card.externalEditCount, 2);
+  const lists = (await call('POST', '/api/card-details', { ids: ['one'] })).json.cards[0];
+  assert.match(card.listsKey, /^[0-9a-f]{12}$/);
+  assert.strictEqual(lists.listsKey, card.listsKey, 'the lists come with the key the board shows');
+});
+
+test('the key moves with a list, and with nothing else', async () => {
+  const key = async () => cardOf(await call('GET', '/api/board?light=1'), 'two').listsKey;
+  const before = await key();
+  store.getCard('two').headline = 'Another headline';
+  store.getCard('two').lastActiveAt = new Date().toISOString();
+  assert.strictEqual(await key(), before);
+  store.updateCard('two', { appendBullet: 'a note' });
+  assert.notStrictEqual(await key(), before);
 });
 
 test('everything else on a light card is the same as on a whole one', async () => {
@@ -90,8 +101,8 @@ test('everything else on a light card is the same as on a whole one', async () =
   delete whole.history;
   delete whole.externalEdits;
   delete light.historyCount;
-  delete light.historyAt;
   delete light.externalEditCount;
+  delete light.listsKey;
   assert.deepStrictEqual(light, whole);
 });
 
@@ -115,9 +126,9 @@ test('light=1 works together with the project filter', async () => {
 test('a card from an old file with neither list reads as empty', async () => {
   store.board.cards.bare = { id: 'bare', project: 'C:\\work\\two', column: 'working', lastActiveAt: '2026-01-01T00:00:00.000Z' };
   const card = cardOf(await call('GET', '/api/board?light=1'), 'bare');
-  assert.deepStrictEqual([card.historyCount, card.historyAt, card.externalEditCount], [0, null, 0]);
+  assert.deepStrictEqual([card.historyCount, card.externalEditCount], [0, 0]);
   const d = await call('POST', '/api/card-details', { ids: ['bare'] });
-  assert.deepStrictEqual(d.json.cards, [{ id: 'bare', history: [], externalEdits: [] }]);
+  assert.deepStrictEqual(d.json.cards, [{ id: 'bare', listsKey: card.listsKey, history: [], externalEdits: [] }]);
   delete store.board.cards.bare;
 });
 
@@ -125,7 +136,7 @@ test('card-details gives the lists of the cards that were asked for, and only th
   const r = await call('POST', '/api/card-details', { ids: ['one', 'one', 'no-such-card', '__proto__'] });
   assert.strictEqual(r.status, 200);
   assert.strictEqual(r.json.cards.length, 1);
-  assert.deepStrictEqual(Object.keys(r.json.cards[0]).sort(), ['externalEdits', 'history', 'id']);
+  assert.deepStrictEqual(Object.keys(r.json.cards[0]).sort(), ['externalEdits', 'history', 'id', 'listsKey']);
   assert.deepStrictEqual(r.json.cards[0].history, store.getCard('one').history);
   assert.deepStrictEqual(r.json.cards[0].externalEdits, store.getCard('one').externalEdits);
 });
@@ -143,7 +154,10 @@ test('card-details is behind the write gate', async () => {
   assert.strictEqual(res.status, 403);
 });
 
-test('a change shows in the light answer even when both lists are at their limits', async () => {
+// The case of the PR #96 review: nothing but the newest entries can tell the
+// two versions apart. The new line is given the time of the one before it, as
+// when two hooks add a line in the same millisecond.
+test('a change in the same millisecond, with both lists at their limits, moves the key', async () => {
   store.upsertSession('full', 'C:\\work\\full', 'startup', null, null);
   const card = store.getCard('full');
   const old = '2026-01-01T00:00:00.000Z';
@@ -152,9 +166,10 @@ test('a change shows in the light answer even when both lists are at their limit
   const sizes = (c) => [c.historyCount, c.externalEditCount];
   const before = cardOf(await call('GET', '/api/board?light=1'), 'full');
   store.addExternalEdit('full', 'C:\\elsewhere\\new.js');
+  card.history[card.history.length - 1].at = old;
   const after = cardOf(await call('GET', '/api/board?light=1'), 'full');
   assert.deepStrictEqual(sizes(after), sizes(before), 'the counts stand still');
-  assert.notStrictEqual(after.historyAt, before.historyAt);
+  assert.notStrictEqual(after.listsKey, before.listsKey);
 });
 
 // ---------- the page ----------
@@ -167,38 +182,53 @@ function pageFunction(name) {
   return APP.slice(at, APP.indexOf('\n}\n', at) + 2);
 }
 
+// The sentences the page shows, read from it.
+const SAY = Object.fromEntries(['LISTS_WAIT', 'LISTS_FAILED', 'LISTS_OLD'].map((name) => {
+  const m = APP.match(new RegExp('^const ' + name + " = '([^']+)';$", 'm'));
+  assert.ok(m, 'public/app.js has ' + name);
+  return [name, m[1]];
+}));
+
 // The page's list loading over stand-ins. `answers` is what api() does: each
 // call takes the next one, a function of the ids. `filled` records what was
-// put into the cards that are on the page.
+// put into the cards that are on the page: the id, the number of history rows
+// (null for none yet) and the sentence above them.
 function page(cards, expanded) {
   const calls = [];
   const filled = [];
   const answers = [];
   const ctx = vm.createContext({
+    ...SAY,
     state: { cards: cards, expanded: new Set(expanded) },
     cardDetails: new Map(),
     detailsAsked: new Map(),
+    detailsFailed: new Set(),
     api: (method, url, body) => {
       calls.push({ method, url, ids: body.ids });
       return answers.shift()(body.ids);
     },
     document: { querySelectorAll: () => ctx.state.cards.map((c) => ({ dataset: { id: c.id } })) },
-    fillCardLists: (node, got) => filled.push([node.dataset.id, got ? got.history.length : null]),
+    fillCardLists: (node, lists) => filled.push([node.dataset.id, lists.history ? lists.history.length : null, lists.say]),
   });
-  vm.runInContext(['detailKey', 'cardLists', 'detailsToLoad', 'loadCardDetails'].map(pageFunction).join('\n'), ctx);
+  vm.runInContext(['cardLists', 'detailsToLoad', 'loadCardDetails'].map(pageFunction).join('\n'), ctx);
   return {
     ctx, calls, filled, answers,
     load: (shown) => ctx.loadCardDetails(new Set(shown || ctx.state.cards.map((c) => c.id))),
   };
 }
-const light = (id, n, at, edits) => ({ id: id, historyCount: n, externalEditCount: edits || 0, historyAt: at || 't' + n });
-const rows = (n) => (ids) => Promise.resolve({
-  ok: true, json: { cards: ids.map((id) => ({ id: id, history: Array(n).fill({}), externalEdits: [] })) },
+// A card and an answer with n history lines. The key is 'k' + n unless given.
+const light = (id, n, key) => ({ id: id, historyCount: n, externalEditCount: 0, listsKey: key || 'k' + n });
+const rows = (n, key) => (ids) => Promise.resolve({
+  ok: true, json: { cards: ids.map((id) => ({ id: id, listsKey: key || 'k' + n, history: Array(n).fill({}), externalEdits: [] })) },
 });
+const away = () => Promise.reject(new Error('away'));
 
 test('the page asks for light cards, and loads the lists from the end of render()', () => {
   assert.match(pageFunction('refresh'), /'\?light=1'/);
   assert.match(pageFunction('render'), /loadCardDetails\(shown\);\n}\n?$/);
+  // Only an answer from the server gives a failed card its next try, and it
+  // does so before the render that makes it.
+  assert.match(pageFunction('refresh'), /if \(data\) detailsFailed\.clear\(\);\n(.*\n)*?  render\(\);/);
 });
 
 test('only an open card on the board that has something to show is asked for', async () => {
@@ -206,23 +236,41 @@ test('only an open card on the board that has something to show is asked for', a
   p.answers.push(rows(3));
   await p.load(['open', 'closed', 'empty']);
   assert.deepStrictEqual(p.calls.map((c) => Array.from(c.ids)), [['open']]);
-  assert.deepStrictEqual(p.filled, [['open', 3]]);
+  assert.deepStrictEqual(p.filled, [['open', 3, '']]);
 });
 
 test('a card is asked for once, and again only when one of its lists changed', async () => {
   const p = page([light('a', 3)], ['a']);
-  p.answers.push(rows(3), rows(4), rows(4));
+  p.answers.push(rows(3), rows(4), rows(4, 'later'));
+  assert.strictEqual(p.ctx.cardLists(p.ctx.state.cards[0]).say, SAY.LISTS_WAIT);
   await p.load();
   await p.load();
   assert.strictEqual(p.calls.length, 1, 'nothing changed');
   p.ctx.state.cards = [light('a', 4)];
-  assert.strictEqual(p.ctx.cardLists(p.ctx.state.cards[0]).history.length, 3, 'the old list shows meanwhile');
+  const meanwhile = p.ctx.cardLists(p.ctx.state.cards[0]);
+  assert.deepStrictEqual([meanwhile.history.length, meanwhile.say], [3, ''], 'the old list shows meanwhile');
   await p.load();
   assert.strictEqual(p.ctx.cardLists(p.ctx.state.cards[0]).history.length, 4);
-  // At the limit the counts stand still and only the time moves.
+  // At the limit the counts stand still and only the key moves.
   p.ctx.state.cards = [light('a', 4, 'later')];
   await p.load();
+  await p.load();
   assert.strictEqual(p.calls.length, 3);
+});
+
+// The PR #96 review's case: the lists are newer than the board the page holds,
+// and the server stops before it saves them. Its board then never changes, and
+// the page must not take the lists it holds for that board's.
+test('the lists are kept under the version the server sent, not the one that was asked for', async () => {
+  const p = page([light('a', 3)], ['a']);
+  p.answers.push(rows(4), rows(3));
+  await p.load();
+  assert.strictEqual(p.ctx.cardDetails.get('a').key, 'k4');
+  await p.load();
+  assert.strictEqual(p.calls.length, 2, 'the board still says version 3, so it asks again');
+  assert.deepStrictEqual(p.filled, [['a', 4, ''], ['a', 3, '']]);
+  await p.load();
+  assert.strictEqual(p.calls.length, 2);
 });
 
 test('a render during the request does not ask twice', async () => {
@@ -242,18 +290,34 @@ test('an answer that a newer request overtook is dropped', async () => {
   slow(await rows(3)(['a']));
   await first;
   assert.strictEqual(p.ctx.cardDetails.get('a').history.length, 4);
-  assert.deepStrictEqual(p.filled, [['a', 4]], 'the old rows never reach the page');
+  assert.deepStrictEqual(p.filled, [['a', 4, '']], 'the old rows never reach the page');
 });
 
-test('a failed request says so in the card, asks again at the next render, and never loops', async () => {
+test('a failed request says so in the card, and waits for the next refresh', async () => {
   const p = page([light('a', 3)], ['a']);
-  p.answers.push(() => Promise.reject(new Error('away')), () => Promise.resolve({ ok: false, json: null }), rows(3));
+  p.answers.push(away, () => Promise.resolve({ ok: false, json: null }), rows(3));
   await p.load();
-  assert.strictEqual(p.calls.length, 1, 'a failure does not ask again by itself');
   await p.load();
-  assert.deepStrictEqual(p.filled, [['a', null], ['a', null]]);
   await p.load();
-  assert.deepStrictEqual(p.filled[2], ['a', 3]);
+  assert.strictEqual(p.calls.length, 1, 'a render that is not a refresh does not ask again');
+  assert.strictEqual(p.ctx.cardLists(p.ctx.state.cards[0]).say, SAY.LISTS_FAILED, 'and still says so');
+  p.ctx.detailsFailed.clear(); // what refresh() does
+  await p.load();
+  p.ctx.detailsFailed.clear();
+  await p.load();
+  assert.deepStrictEqual(p.filled, [['a', null, SAY.LISTS_FAILED], ['a', null, SAY.LISTS_FAILED], ['a', 3, '']]);
+});
+
+test('a failed reload keeps the old rows and says that they are not the newest', async () => {
+  const p = page([light('a', 3)], ['a']);
+  p.answers.push(rows(3), away, rows(4));
+  await p.load();
+  p.ctx.state.cards = [light('a', 4)];
+  await p.load();
+  assert.deepStrictEqual(p.filled[1], ['a', 3, SAY.LISTS_OLD]);
+  p.ctx.detailsFailed.clear();
+  await p.load();
+  assert.deepStrictEqual(p.filled[2], ['a', 4, '']);
 });
 
 test('a card that left the board takes its lists with it', async () => {
@@ -271,7 +335,7 @@ test('a whole card, from the archive or an older server, needs no request', asyn
   await p.load();
   assert.strictEqual(p.calls.length, 0);
   const l = p.ctx.cardLists(whole);
-  assert.deepStrictEqual([l.historyCount, l.editCount, l.history.length, l.edits.length], [2, 1, 2, 1]);
+  assert.deepStrictEqual([l.historyCount, l.editCount, l.history.length, l.edits.length, l.say], [2, 1, 2, 1, '']);
   const bare = p.ctx.cardLists({ id: 'old' });
   assert.deepStrictEqual([bare.historyCount, bare.editCount], [0, 0]);
 });

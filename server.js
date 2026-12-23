@@ -5,6 +5,7 @@
 // Serves the Kanban UI (public/) and a small JSON REST API. A single instance
 // owns data/board.json, so concurrent writes from many sessions are serialized.
 
+const crypto = require('crypto');
 const http = require('http');
 const { execFile } = require('child_process');
 const fs = require('fs');
@@ -167,21 +168,35 @@ function issueLinksBySession() {
 // that are nearly all closed. It gets them from /api/card-details when a card
 // is opened.
 //
-// What stays says that the lists exist and when they last changed. The page
-// loads a list again when one of the three is different, and that is enough:
-// both lists grow through Store._log(), which stamps the entry it adds, so
-// `historyAt` moves even when both lists are at their limits and the counts
-// stand still.
+// What stays says how long the lists are, and which version of them the card
+// has now (`listsKey`). /api/card-details sends the same key with the lists, so
+// the page knows which version it holds and loads it again when the two differ.
 //
 // Always a new object: the card that comes in may be the stored one.
 function lightCard(card) {
   const { history, externalEdits, ...rest } = card;
-  const lines = Array.isArray(history) ? history : [];
-  const last = lines[lines.length - 1];
-  rest.historyCount = lines.length;
-  rest.historyAt = (last && last.at) || null;
-  rest.externalEditCount = Array.isArray(externalEdits) ? externalEdits.length : 0;
+  const lists = listsOf(card);
+  rest.historyCount = lists.history.length;
+  rest.externalEditCount = lists.externalEdits.length;
+  rest.listsKey = lists.listsKey;
   return rest;
+}
+
+// The two lists of a card and the key that names this version of them.
+//
+// The key is made of the lengths and the newest entry of each list. Both lists
+// only ever grow at the end, so a change moves one of those, also when a list
+// is at its limit and its length stands still. The time of the last history
+// line alone was not enough: two hooks can add a line in the same millisecond,
+// and the page then kept the first version. The text of the line and the path
+// of the file tell those two apart. It does not read the whole lists, because
+// every card is keyed on every refresh and that is the cost `light=1` removes.
+function listsOf(card) {
+  const history = Array.isArray(card.history) ? card.history : [];
+  const externalEdits = Array.isArray(card.externalEdits) ? card.externalEdits : [];
+  const parts = [history.length, history[history.length - 1], externalEdits.length, externalEdits[externalEdits.length - 1]];
+  const listsKey = crypto.createHash('sha1').update(JSON.stringify(parts)).digest('hex').slice(0, 12);
+  return { listsKey, history, externalEdits };
 }
 
 // An item as the tab and an extension get it, with what is worked out and never
@@ -875,12 +890,7 @@ async function handleApi(req, res, pathname, query) {
     const cards = [];
     for (const id of new Set(body.ids)) {
       const card = store.getCard(id);
-      if (!card) continue;
-      cards.push({
-        id: id,
-        history: Array.isArray(card.history) ? card.history : [],
-        externalEdits: Array.isArray(card.externalEdits) ? card.externalEdits : [],
-      });
+      if (card) cards.push(Object.assign({ id: id }, listsOf(card)));
     }
     return sendJson(res, 200, { cards });
   }

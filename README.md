@@ -1382,7 +1382,7 @@ Dashboard.extend('<name>', (api) => {
 | `api.showCard(id)` | Goes to a card on the board or in the archive, and puts focus on it. Returns a promise for `{ shown: true, where }`, or for `{ shown: false, why }` when the page does not show that card. If a side panel covers the card, the page closes the panel. |
 | `api.addTab({ id, label, render, onShow })` | Adds a tab. `render(panel)` runs one time. `onShow()` runs each time the tab opens. Returns `{ panel, setCount(n), show() }`. |
 | `api.addPanel({ id, label, title, render, onOpen, onClose })` | Adds a panel at the right side, with a button in the top bar. `render(body)` runs one time. Returns `{ body, open(), close(), isOpen() }`. |
-| `api.cardBadge(fn)` | `fn({ card, archived })` returns an element for the badge row of a card, or nothing. |
+| `api.cardBadge(fn)` | `fn({ card, archived })` returns an element for the badge row of a card, or nothing. A card on the board has the same fields as in `api.state()`. |
 | `api.issueBadge(fn)` | `fn({ issue })` returns an element for the closed row of an item, or nothing. The row is one control, so do not put a button or a link in the element. |
 | `api.issueSection(fn)` | `fn({ issue })` returns an element for an open item, or nothing. |
 | `api.onRefresh(fn)` | `fn()` runs after each refresh of the board. |
@@ -1509,11 +1509,11 @@ these limits:
 The page gets the board again after each change and at regular intervals. To
 keep this answer small, the page asks for `GET /api/board?light=1`. In this
 answer, a card does not have its history or its list of edited files. It has
-`historyCount`, `historyAt` (the time of the last history entry) and
-`externalEditCount` instead. When you open a card, the page gets the two lists
-of that card with `POST /api/card-details` and the body `{"ids":["…"]}`. It gets
-them again only when one of them changes. Without `light=1`, `GET /api/board`
-returns the full cards.
+`historyCount`, `externalEditCount` and `listsKey` instead. When you open a card,
+the page gets the two lists of that card with `POST /api/card-details` and the
+body `{"ids":["…"]}`. This answer has the lists and their `listsKey`. The key
+changes when one of the two lists changes, and only then does the page get them
+again. Without `light=1`, `GET /api/board` returns the full cards.
 
 The server writes its messages to `data/server.log`. When the CLI starts the
 server and the log is 1 MB or larger, the CLI renames the log to
