@@ -226,6 +226,41 @@ lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
                      folder, branch, card text for `issue notes`) is in
                      server.js, so this file still never imports the board
                      store.
+                     THE ARCHIVE. `archivedAt` on an item, in the same file.
+                     It is not in FIELDS, so no patch can set it: only
+                     setArchived() does, for POST /api/issues-archive, and
+                     the CLI and the extension api do not offer it (the
+                     user's, like Done and like delete). The invariant is
+                     canArchive(): a finished status (DONE_STATUSES or
+                     'fixed') and no triage flag. setArchived() refuses the
+                     rest, update() takes an item out when a change breaks
+                     it, and loadIssue() drops the key from a file where it
+                     does not hold, because an item that needs work and shows
+                     in no list is lost. list() still returns EVERY item;
+                     { archived: false } is for what the user looks at (the
+                     tab, the "Issues: N" links, api.read.issues()). Two
+                     callers must keep the whole list: the search, and
+                     securitySessions(), or archiving a security item would
+                     show the card of its session to an extension without
+                     the readSecurity grant. For the same reason every write
+                     of the history goes through capHistory(), which never
+                     drops the last line that names a session.
+                     The page sends the updatedAt of each item it showed
+                     (`seen`), and setArchived() skips an item that changed
+                     since: the user said yes to the items in the question.
+                     The page holds one half at a time (issuesArchivedShown);
+                     a change of filter that needs the other half goes
+                     through showIssueHalf(), not renderIssues(). An item
+                     that is not in state.issues is therefore not a deleted
+                     item (settleIssueDrafts()).
+lib/cvss.js          CVSS 3.1 base score from a vector, pure. The item stores
+                     the vector only (`cvss`); cvssEstimate() in
+                     lib/issues.js works out the score at read time, from the
+                     field or from the severity text. 3.1 because the CNAs
+                     and bounty programs these reports go to score with it;
+                     4.0 has no formula, only a table. Never add a guess from
+                     the class or the access level: a made-up number looks
+                     the same as a considered one.
 lib/search.js        `status.js search` and GET /api/search (issue #69): pure
                      functions over plain data that server.js takes from both
                      stores. It holds no state and no index: a search over

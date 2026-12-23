@@ -542,6 +542,37 @@ test('without the security grant, the card of a session linked to a security ite
   await setExtensions({ readSecurity: [] });
 });
 
+test('an archived item is not in the list an extension reads, and a security one still hides its session', async () => {
+  const all = async () => (await request('GET', '/api/ext/stub/issues')).json;
+  issueStore.create({ id: 'bug-old', kind: 'bug', title: 'Old bug', status: 'closed' }, { by: 'test' });
+  assert.ok((await all()).ids.includes('bug-old'));
+  const before = issueStore.get('sec-one').status;
+  issueStore.update('sec-one', { status: 'closed' }, { by: 'test' });
+  assert.deepStrictEqual(issueStore.setArchived(['bug-old', 'sec-one'], true, { by: 'test' }).skipped, []);
+  assert.ok(!(await all()).ids.includes('bug-old'));
+  assert.strictEqual((await request('GET', '/api/ext/stub/card/card-b')).json.card, null, 'the details in its card are as unreported as before');
+  issueStore.setArchived(['sec-one'], false, { by: 'test' });
+  issueStore.update('sec-one', { status: before }, { by: 'test' });
+  issueStore.remove('bug-old');
+});
+
+test('a read of the items looks up the hidden sessions once, however many items there are', async () => {
+  // It was once for each item, and each look-up reads the history of every
+  // security item, so the time grew with the square of the number of items.
+  const real = issueStore.list;
+  let calls = 0;
+  issueStore.list = function (...args) { calls++; return real.apply(this, args); };
+  try {
+    const count = async () => { calls = 0; await request('GET', '/api/ext/stub/issues'); return calls; };
+    const few = await count();
+    for (let n = 0; n < 20; n++) issueStore.create({ id: 'many-' + n, kind: 'bug', title: 'Bug ' + n }, { by: 'test' });
+    assert.strictEqual(await count(), few);
+  } finally {
+    issueStore.list = real;
+    for (let n = 0; n < 20; n++) issueStore.remove('many-' + n);
+  }
+});
+
 // ---------- secrets and data ----------
 
 test('a secret reaches the extension and nothing else: not the list, not the log, not an error', async () => {

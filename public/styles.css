@@ -1273,6 +1273,9 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
 }
 
 .issue-body { padding: 4px 14px 14px; border-top: 1px solid var(--border); }
+/* A link in a form's hint: the color of the hint, with the browser's underline.
+   Without this it is the browser's dark blue, unreadable in the dark theme. */
+.pe-hint a { color: inherit; }
 .issue-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 /* The message that outlives a page load (issue #79). The border and the words
    carry it; the color is only extra. */
