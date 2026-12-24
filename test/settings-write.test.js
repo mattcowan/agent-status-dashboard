@@ -91,14 +91,20 @@ test('an error with no code still counts as a failure', async () => {
   assert.ok(!/private text/.test(lines[0]));
 });
 
-test('the dialog shows its message in the bar that stays in view, beside Save', () => {
+test('each dialog shows its message in the bar that stays in view, beside Save', () => {
   // It was above the bar, at the end of a form taller than the window: Save
   // was always on screen, and the reason it did not close the dialog was not.
+  // The Settings dialog was first (issue #79), then the two edit dialogs
+  // (issue #82).
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
-  const bar = html.match(/<div class="pe-actions with-error">[\s\S]*?<\/div>/);
-  assert.ok(bar, 'the bar is there');
-  assert.match(bar[0], /id="settingsError" role="alert"/);
-  assert.match(bar[0], /id="settingsSave"/);
+  const bars = html.match(/<div class="pe-actions[^"]*">[\s\S]*?<\/div>/g) || [];
+  assert.strictEqual(bars.length, 3, 'a new dialog with a Save bar belongs in this list');
+  for (const name of ['settings', 'projectEdit', 'issueEdit']) {
+    const bar = bars.find((b) => b.includes('id="' + name + 'Save"'));
+    assert.ok(bar, name + ': the bar is there');
+    assert.match(bar, /^<div class="pe-actions with-error">/, name);
+    assert.ok(bar.includes('id="' + name + 'Error" role="alert"'), name + ': the message is in it');
+  }
 });
 
 // ---------- the route ----------

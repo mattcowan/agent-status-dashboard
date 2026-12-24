@@ -1202,7 +1202,7 @@ function openProjectEdit(row) {
   document.getElementById('projectEditRepoHint').textContent = detectedRepo
     ? 'Leave empty to use the link from git: ' + detectedRepo + '.'
     : 'No link was found in git. Leave empty for no link.';
-  document.getElementById('projectEditError').textContent = '';
+  showEditError(document.getElementById('projectEditError'), '');
 
   dlg.showModal();
   document.getElementById('projectEditLabel').focus();
@@ -1214,7 +1214,7 @@ async function saveProjectEdit(e) {
   const errEl = document.getElementById('projectEditError');
   const saveBtn = document.getElementById('projectEditSave');
   if (!editingProject) { dlg.close(); return; }
-  errEl.textContent = '';
+  showEditError(errEl, '');
   saveBtn.disabled = true;
   let r;
   try {
@@ -1231,8 +1231,8 @@ async function saveProjectEdit(e) {
   }
   saveBtn.disabled = false;
   if (!r.ok) {
-    errEl.textContent = (r.json && r.json.error) || 'The project could not be saved.';
-    focusErrorField(errEl.textContent);
+    const message = (r.json && r.json.error) || 'The project could not be saved.';
+    showEditError(errEl, message, projectErrorField(message));
     return;
   }
   // Wait for the fresh rows before closing, so the close handler can hand focus
@@ -1242,11 +1242,43 @@ async function saveProjectEdit(e) {
   dlg.close();
 }
 
-// Put focus on the box a server message is about, when it is clear which one.
+// Say why the save of an edit dialog failed, and put focus on the field that
+// the message is about, when there is one. '' takes the message away.
+//
+// Both must be in view after that (issue #82). The message is, because it is in
+// the bar with Save, which stays at the bottom of the dialog. But the bar gets
+// taller with it, so the space it covers is measured here, after the text is in
+// and before the focus moves: the browser scrolls a field that gets focus clear
+// of the dialog's scroll-padding (styles.css has the value for a bar with no
+// message).
+//
+// scrollIntoView() is for a field that has focus already, because Enter in a
+// text box saves the form: focus() does nothing then, and the taller bar can
+// have covered that field.
+function showEditError(errEl, message, field) {
+  errEl.textContent = message;
+  errEl.closest('dialog').style.scrollPaddingBottom = message ? errEl.parentElement.offsetHeight + 8 + 'px' : '';
+  if (!field) return;
+  field.focus();
+  field.scrollIntoView({ block: 'nearest' });
+}
+
+// For a text box that gets focus, the browser scrolls to the text cursor and
+// not to the box, so the bar could still cover the lower lines of a note. After
+// Tab, bring the whole box into view. Not on every 'focusin': a click gives
+// focus too, and a scroll between the press and the release of the mouse button
+// would select text.
+document.querySelectorAll('dialog.project-edit').forEach((dlg) => {
+  dlg.addEventListener('keyup', (e) => {
+    if (e.key === 'Tab' && e.target !== dlg) e.target.scrollIntoView({ block: 'nearest' });
+  });
+});
+
+// The box a server message is about, or null when it is not clear which one.
 // lib/project-meta.js words its messages for this: other-link errors name the
 // row ("Link 2 needs a URL."), repository-link errors say "repository link".
 // Checked in that order, because both kinds mention a link.
-function focusErrorField(message) {
+function projectErrorField(message) {
   const msg = String(message).toLowerCase();
   const row = msg.match(/\blink (\d+)\b/);
   let target = null;
@@ -1262,7 +1294,7 @@ function focusErrorField(message) {
   } else if (/name/.test(msg)) {
     target = document.getElementById('projectEditLabel');
   }
-  if (target) target.focus();
+  return target;
 }
 
 // "https://staging.example.com/x" -> "staging.example.com", the visible text of
@@ -2800,7 +2832,7 @@ function openIssueEdit(i) {
   sel.innerHTML = '';
   ((state.issueMeta.statuses || {})[i.kind] || []).forEach((s) => sel.appendChild(el('option', { value: s.key }, [s.label])));
   sel.value = i.status;
-  document.getElementById('issueEditError').textContent = '';
+  showEditError(document.getElementById('issueEditError'), '');
   // What the form showed at open, read back from the controls (not from `i`),
   // so the save compares like with like: a textarea folds CRLF to LF and a
   // select shows '' for an unset value.
@@ -2833,7 +2865,7 @@ async function saveIssueEdit(e) {
   const errEl = document.getElementById('issueEditError');
   if (!editingIssue) { dlg.close(); return; }
   const session = issueEditSession;
-  errEl.textContent = '';
+  showEditError(errEl, '');
   // Only the fields changed since the dialog opened. Sending every field put
   // back the values read at open time, so a dialog left open while a session
   // ran `issue set --triage …` (or changed the status) undid that change on
@@ -2860,9 +2892,8 @@ async function saveIssueEdit(e) {
   // Another edit owns the dialog now: its fields are not this save's to mark.
   if (session !== issueEditSession) { if (r.ok) { await refreshIssues(); refresh(); } return; }
   if (!r.ok) {
-    errEl.textContent = (r.json && r.json.error) || 'The item could not be saved.';
+    const msg = (r.json && r.json.error) || 'The item could not be saved.';
     // Put focus on the box the message names, when it names one.
-    const msg = errEl.textContent;
     // channelUrl before channel, and bountyUrl before bountyProgram: each
     // test must not match the longer field's message first.
     const target = /^title/.test(msg) ? 'issueEditName' : /^repo/.test(msg) ? 'issueEditRepo'
@@ -2874,7 +2905,7 @@ async function saveIssueEdit(e) {
       : /^fixedIn/.test(msg) ? 'issueEditFixedIn'
       : /issueUrl/.test(msg) ? 'issueEditIssueUrl' : /prUrl|pull request link/i.test(msg) ? 'issueEditPrUrls'
       : /advisoryUrl/.test(msg) ? 'issueEditAdvisoryUrl' : /^status/.test(msg) ? 'issueEditStatus' : null;
-    if (target) document.getElementById(target).focus();
+    showEditError(errEl, msg, target && document.getElementById(target));
     return;
   }
   await refreshIssues();
