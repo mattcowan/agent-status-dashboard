@@ -1016,6 +1016,11 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
+  /* The dialog is the scroll box, and the bar with Save covers its last 61px
+     (.pe-actions, below). A field that gets focus stops above that, and not
+     behind it (WCAG 2.4.11, issue #82). showEditError() in app.js writes a
+     larger value while the bar holds a message. */
+  scroll-padding-bottom: 72px;
 }
 .project-edit::backdrop { background: rgba(0, 0, 0, .55); }
 .project-edit form { padding: 18px 20px 16px; }
@@ -1175,14 +1180,18 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
   background: var(--panel);
   border-top: 1px solid var(--border);
 }
-/* The Settings dialog's error is in the bar, on a line of its own over the
+/* The error of a failed save is in the bar, on a line of its own over the
    buttons. No row gap, so an empty one takes no room. */
 .project-edit .pe-actions.with-error { flex-wrap: wrap; gap: 0 8px; }
 .pe-actions .pe-error { flex: 1 0 100%; overflow-wrap: anywhere; }
 /* In a very low window (a high zoom) the bar with a long message would cover
-   most of the form, so it goes back to the end of it. Save is there too. */
+   most of the form, so it goes back to the end of it. Save is there too. Only
+   in the Settings dialog, whose messages can be long and where focus stays on
+   Save. In the two edit dialogs focus goes to the field, so a message at the
+   end of the form would be out of view again (issue #82), and theirs are short
+   enough to leave room for that field. */
 @media (max-height: 480px) {
-  .project-edit .pe-actions.with-error { position: static; }
+  .settings-dialog .pe-actions.with-error { position: static; }
 }
 
 /* Visually hidden but read aloud — used for the table's <caption>. */

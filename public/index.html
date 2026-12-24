@@ -380,9 +380,10 @@
       <!-- role=alert: a failed save has to be heard even though focus stays in
            the box that caused it. Emptied before every attempt so the same
            message is announced again on a repeat failure. -->
-      <p class="pe-error" id="projectEditError" role="alert"></p>
-
-      <div class="pe-actions">
+      <!-- In the bar that stays in view, as in the Settings dialog, and not at
+           the end of the form: there it was below the window (issue #82). -->
+      <div class="pe-actions with-error">
+        <p class="pe-error" id="projectEditError" role="alert"></p>
         <button type="button" id="projectEditCancel">Cancel</button>
         <button type="submit" class="primary" id="projectEditSave">Save</button>
       </div>
@@ -530,9 +531,8 @@
         </div>
       </fieldset>
 
-      <p class="pe-error" id="issueEditError" role="alert"></p>
-
-      <div class="pe-actions">
+      <div class="pe-actions with-error">
+        <p class="pe-error" id="issueEditError" role="alert"></p>
         <button type="button" id="issueEditCancel">Cancel</button>
         <button type="submit" class="primary" id="issueEditSave">Save</button>
       </div>

@@ -737,6 +737,16 @@ One file, no framework, no build. Conventions in force:
   colours. New UI is expected to hold the same line. `wordpress-accessibility-patterns`
   is not the right reference here (this is not WordPress) — WCAG 2.2 AA and the
   ARIA APG patterns are.
+- **A dialog with a Save bar can hide what the user needs behind that bar**
+  (issue #82). The dialog element is the scroll box and `.pe-actions` sticks to
+  its bottom edge, so whatever is at the end of the form is under the bar or
+  below the window. Two rules follow. The error of a failed save goes *in* the
+  bar (`.with-error`), and in the two edit dialogs only through
+  `showEditError()`, which makes room for the taller bar before it moves focus
+  to the field. And the dialog's `scroll-padding-bottom` is the height of the
+  bar: change the two together. The `keyup` listener beside `showEditError()` is
+  for text boxes, where the browser scrolls to the text cursor and not to the
+  box.
 
 ### The write gate
 
