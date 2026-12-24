@@ -226,6 +226,21 @@ test('a request target the URL parser cannot read gets a 400 and the server keep
   assert.strictEqual(next.json.ok, true);
 });
 
+// Raw requests, because node:http and every browser resolve ".." before they
+// send a path. `new URL(...).pathname` resolves it too, so a server that read
+// the path from there would answer 404 to the first two, and would take the
+// third for an API request (issue #88; readTarget() in server.js).
+test('a path with ".." in it is refused, and does not reach an API route', async () => {
+  const ask = (target) => rawRequest(['GET ' + target + ' HTTP/1.1\r\nHost:127.0.0.1:' + port + '\r\nConnection: close\r\n\r\n']);
+  assert.strictEqual(statusOf(await ask('/../server.js')), 403);
+  assert.strictEqual(statusOf(await ask('/%2e%2e/server.js')), 403);
+  const api = await ask('/x/../api/health');
+  assert.strictEqual(statusOf(api), 404);
+  assert.match(api, /\r\nNot found\r\n/, 'the answer of the static files, not of the API');
+  assert.strictEqual(statusOf(await ask('//api/health')), 404, 'two slashes do not start a host name');
+  assert.strictEqual(statusOf(await ask('http://127.0.0.1:' + port + '/api/health')), 200, 'a whole address still works');
+});
+
 // ---------- security headers ----------
 
 test('every security header is on a static and an API response', async () => {

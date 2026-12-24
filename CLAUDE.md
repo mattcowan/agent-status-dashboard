@@ -27,8 +27,8 @@ their other sessions. That has practical consequences, listed under
 These are design commitments, not preferences. Breaking one is a bug even if
 the feature works.
 
-1. **Zero runtime dependencies.** Node 18+ built-ins only (`node:http`,
-   `node:fs`, `node:path`, `node:url`, `node:child_process`, `node:events`).
+1. **Zero runtime dependencies.** Node 24+ built-ins only (`node:http`,
+   `node:fs`, `node:path`, `node:child_process`, `node:events` and the like).
    There is no `npm install`, no lockfile, no build step, and no bundler. The
    browser code is plain ES in three files served as-is. Do not add a package,
    a framework, a CSS preprocessor, or a transpile step — propose it and let
@@ -827,6 +827,14 @@ and cover what the gate does not:
   throwing rather than by returning an error. The catch answers `400` with the
   strict headers for that one request. Keep new synchronous work in `route()`,
   inside that wrapper.
+- **`readTarget()` reads the address of a request, and does not use
+  `URL.pathname`** (issue #88, when `url.parse()` went). `URL` resolves `..`,
+  also when it is written `%2e%2e`. `/../server.js` would then be a file that
+  is not there (404) and no longer a path that leaves `public/` (403), and
+  `/x/../api/board` would be an API request. The path is cut from the target as
+  it was sent, and `URL` reads the query and throws for an address that is not
+  valid. `test/request-target.test.js` holds the table of what `url.parse()`
+  answered.
 
 `/api/events` is checked as a read (loopback `Host`) before the stream opens.
 It used to return before `handleApi()`, where that check lives.
