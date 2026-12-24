@@ -170,9 +170,10 @@ test('the first note on a long merged card drops archived lines, not the board c
   assert.match(body, /the new note$/);
 });
 
-test('a pair with the same text (a stop between the two file writes) gains no copy of it', () => {
-  // _writeFiles() writes board.json, then archive.json. A process that dies
-  // between the two after a card came back leaves the same card in both.
+test('a pair with the same text gains no copy of it', () => {
+  // A version from before takenFromArchive left such a pair when it stopped
+  // between its two file writes, after a card came back. The pairs a stop
+  // leaves now are in test/archive-write-order.test.js.
   const s = fixture();
   s.board.cards.s1 = card({ column: 'working' });
   s.archive.cards.s1 = card({ column: 'done', archivedAt: '2026-10-02T00:00:00.000Z', archivedFrom: 'done' });

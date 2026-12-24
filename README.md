@@ -1475,6 +1475,10 @@ data/                board.json, archive.json, settings.json, usage.json,
 - In an older version, a command with no session id could give the cards of two
   folders the same id. The server does not join such cards. The archived card
   stays in the archive with a new id.
+- When a card goes to the archive or comes back from it, at least one of the two
+  files has the card at each moment. If the server stops during such a save, the
+  next start completes the move. The card is then in one place, with all its
+  text. If the server stops before the save starts, the card stays where it was.
 - Writes are atomic (temp file + rename) and debounced, and a corrupt file is
   backed up rather than lost.
 
