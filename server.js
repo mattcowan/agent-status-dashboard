@@ -677,8 +677,10 @@ async function handleApi(req, res, pathname, query) {
   // CLI resolve: find the active card for a project path (no explicit
   // session), or the card of one session, on the board or in the archive.
   // `status.js search` asks the second to learn which folder the session that
-  // runs it works in (issue #69). POST /api/cards would answer that too, but
-  // it creates the card and counts as activity.
+  // runs it works in (issue #69), and `status.js card show` prints the card
+  // that comes back (issue #86), so the answer must stay the whole card.
+  // POST /api/cards would answer both too, but it creates the card and counts
+  // as activity.
   if (method === 'GET' && pathname === '/api/resolve') {
     const card = query.session ? store.getCardAnywhere(query.session)
       : query.project ? store.resolveByProject(query.project) : null;

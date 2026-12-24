@@ -398,8 +398,25 @@ lib/extensions.js    the extension host (issue #68). An extension is a folder
                      (the "." separator cannot appear in a name or a key, so
                      two extensions' files cannot collide).
 bin/status.js        the one CLI: hook subcommands, Claude subcommands,
-                     `issue` (the Issues tab), `search`, ensure-server,
-                     session resolution
+                     `issue` (the Issues tab), `search`, `card show`,
+                     ensure-server, session resolution.
+                     `card show <id>` (issue #86) prints one card, from the
+                     board or the archive. Rules to keep:
+                       * it only reads, and it has no route of its own. The
+                         card comes from GET /api/resolve?session=, which is
+                         as old as the search, so a server that found an id
+                         can print it. The column labels and the project
+                         names come from two more GETs, and the stored values
+                         stand in when one of them fails. Never
+                         resolveOrCreateSession();
+                       * stored text goes to a terminal: cell() for one line,
+                         block() for text that keeps its line breaks,
+                         jsonText() for JSON. Each takes out or escapes the
+                         other control characters, because an escape sequence
+                         in a card could move the cursor or hide text;
+                       * no `card` command writes. A session changes its card
+                         with `set` and the others, and userNote is the
+                         user's alone.
 public/index.html    markup for all three views (board/projects/archive)
 public/app.js        the entire front end. No framework, no build — and the
                      largest file in the repo, so it is worth grepping for the
@@ -505,6 +522,8 @@ npm test                           # node --test in test/, and nowhere else
   the command as `search` is split: `runSearch()` does the requests and
   returns the text, `searchCommand()` starts the server, prints and exits.
   `test/search.test.js` calls the first with `PORT` set to its own server.
+  `card show` has the same split (`runCard()`, `cardCommand()`,
+  `test/card-show.test.js`).
 - **Route tests** go through `createServer()` from `server.js`:
   `test/server-routes.test.js` is the pattern. Requiring `server.js` starts
   nothing; `node server.js` runs `main()` only because it is the entry point

@@ -48,6 +48,11 @@
 //          [--kind card|issue|project] [--limit N] [--json]
 //              columns: kind, id, date, state, folder, title
 //
+// One card (issue #86), from the board or the archive. Reads only, like search:
+//   card show <id> [--json]              -> headline, project, column, dates, card text,
+//                                           the user's note and where it left off.
+//                                           <id> is a card's id from search
+//
 // Utility:
 //   ensure-server        start the dashboard server if it is not running
 //   url                  print the dashboard URL
@@ -80,6 +85,10 @@ function request(method, reqPath, body, timeoutMs) {
         : {},
     }, (res) => {
       let raw = '';
+      // As readBody() does in server.js: a long answer arrives in chunks, and a
+      // chunk that ended in the middle of a character put U+FFFD in the text of
+      // a long card (issue #86). With an encoding set, the character is whole.
+      res.setEncoding('utf8');
       res.on('data', (c) => { raw += c; });
       res.on('end', () => {
         let json = null;
@@ -657,12 +666,7 @@ async function issueCommand() {
     } else if (args.sort !== undefined && args.sort !== 'updated') {
       fail('--sort must be updated, severity or bounty.');
     }
-    if (args.json) { process.stdout.write(JSON.stringify(list, null, 2) + '\n'); process.exit(0); }
-    for (const i of list) {
-      process.stdout.write([i.id, i.kind, i.status, i.severityKey || '-', i.bounty || '-',
-        i.repo || i.slug || i.product || '-', (i.triage ? '⚑ ' : '') + i.title].join('\t') + '\n');
-    }
-    if (!list.length) process.stdout.write('(no items)\n');
+    process.stdout.write(args.json ? jsonText(list) : issueListText(list));
     process.exit(0);
   }
 
@@ -689,10 +693,7 @@ async function issueCommand() {
     if (!id) fail('usage: status.js issue notes <id>');
     const r = await request('GET', '/api/issues/' + encodeURIComponent(id) + '/notes');
     if (!r.ok || !r.json) fail((r.json && r.json.error) || ('HTTP ' + r.status));
-    if (args.json) { process.stdout.write(JSON.stringify(r.json, null, 2) + '\n'); process.exit(0); }
-    const blocks = r.json.sessions.map((s) => s.text);
-    process.stdout.write(r.json.title + ' (' + r.json.id + ')\n' +
-      (blocks.length ? blocks.map((b) => '\n---\n' + b).join('\n') : '\nNo session is linked to this item.') + '\n');
+    process.stdout.write(args.json ? jsonText(r.json) : issueNotesText(r.json));
     process.exit(0);
   }
 
@@ -701,9 +702,9 @@ async function issueCommand() {
     if (!id) fail('usage: status.js issue ' + sub + ' <id>');
     const r = await request('GET', '/api/issues/' + encodeURIComponent(id));
     if (!r.ok || !r.json) fail((r.json && r.json.error) || ('HTTP ' + r.status));
-    if (sub === 'show') { process.stdout.write(JSON.stringify(r.json.issue, null, 2) + '\n'); process.exit(0); }
+    if (sub === 'show') { process.stdout.write(jsonText(r.json.issue)); process.exit(0); }
     if (!r.json.issue.starterPrompt) fail(id + ' has no starter prompt yet.');
-    process.stdout.write(r.json.issue.starterPrompt + '\n');
+    process.stdout.write(block(r.json.issue.starterPrompt) + '\n');
     process.exit(0);
   }
 
@@ -824,7 +825,7 @@ async function runSearch(args, ctx) {
       '(stop the process in data/server.pid, then run ensure-server).' };
   }
   if (!r.ok || !r.json) return { error: (r.json && r.json.error) || ('HTTP ' + r.status) };
-  if (args.json) return { text: JSON.stringify(r.json, null, 2) + '\n' };
+  if (args.json) return { text: jsonText(r.json) };
   const list = r.json.results;
   if (!list.length) return { text: await noResults(args.q, folder) };
   const more = r.json.total > list.length
@@ -840,6 +841,169 @@ async function searchCommand() {
   if (r.error) fail(r.error);
   process.stdout.write(r.text);
   process.exit(0);
+}
+
+// ---------- card (issue #86) ----------
+//
+// `card show <id>` prints one card in full, so that a session can read what an
+// earlier session did after `search` has found it. It only reads. Do not add a
+// `card` command that writes: `set` and the others are how a session changes its
+// card, and the note is the user's alone (see upsertSession() in lib/store.js).
+
+const CARD_USAGE = 'usage: status.js card show <id> [--json]';
+
+// Not parseArgs(), for the reason searchArgs() gives: that reads the word after
+// a flag as its value, so `card show --json <id>` would have no id. A second id
+// is an error and not ignored, because the reader would take the one card that
+// was printed for the answer to both.
+function cardArgs(argv) {
+  const words = [];
+  let json = false;
+  for (const a of argv) {
+    if (a === '--json') json = true;
+    else if (a.slice(0, 2) === '--') return { error: 'unknown option ' + a + '. ' + CARD_USAGE };
+    else words.push(a);
+  }
+  if (words[0] !== 'show' || words.length !== 2 || !words[1].trim()) return { error: CARD_USAGE };
+  return { id: words[1], json: json };
+}
+
+// A stored value as text. The board file can be edited by hand, and String()
+// throws on a value such as { "toString": null }, so what is not text is
+// nothing: one such field must not keep the rest of the card from the reader.
+function str(v) { return typeof v === 'string' ? v : ''; }
+
+// Stored text that keeps its lines, for a terminal. cell() is for one line and
+// makes a space of every control character. Here a line break stays, whichever
+// way it was written: a bare \r left as it is would send the cursor back to the
+// start of the line, and the text after it would hide the text before it. The
+// indent of the first line stays too, because a body is often a list.
+function block(value) {
+  return str(value).replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/^\n+/, '').trimEnd();
+}
+
+// JSON.stringify() escapes the control characters below U+0020 and lets the
+// ones from U+007F to U+009F through. U+009B starts an escape sequence in some
+// terminals, so those are escaped here. The parsed value is the same.
+function jsonText(value) {
+  return JSON.stringify(value, null, 2).replace(/[\u007f-\u009f\u2028\u2029]/g,
+    (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\n';
+}
+
+// What `issue list` and `issue notes` print (issue #98). The text of an item
+// comes from anywhere: a session pastes the output of a program or somebody
+// else's bug report into it, and the store keeps every character. Printed as
+// it was, an escape sequence in it could move the cursor and hide other lines.
+// Functions of their own so that a test can read the text: issueCommand()
+// starts the server and exits.
+function issueListText(list) {
+  if (!list.length) return '(no items)\n';
+  return list.map((i) => [i.id, i.kind, i.status, i.severityKey || '-', i.bounty || '-',
+    i.repo || i.slug || i.product || '-', (i.triage ? '⚑ ' : '') + i.title].map(cell).join('\t') + '\n').join('');
+}
+function issueNotesText(json) {
+  const blocks = json.sessions.map((s) => block(s.text));
+  return cell(json.title) + ' (' + cell(json.id) + ')\n' +
+    (blocks.length ? blocks.map((b) => '\n---\n' + b).join('\n') : '\nNo session is linked to this item.') + '\n';
+}
+
+// The day and the time in the machine's own time zone, as localDay() gives the
+// day, or '' for a value that is not a time.
+function localTime(iso) {
+  const d = new Date(str(iso));
+  if (Number.isNaN(d.getTime())) return '';
+  const two = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes());
+}
+
+// The card as text. The words are those of sessionNotesText() in server.js
+// (what `issue notes` prints), so that the two read alike, except for the note:
+// "Your note" is right for text that the user copies from the page, and wrong
+// here, where the reader is most often a session. The two are not one function
+// because that one runs in the server, for a row that has roles and link notes
+// and no dates. An empty field has no line.
+function cardText(card) {
+  const lines = [cell(str(card.headline)) || cell(str(card.autoTitle)) || '(no title)'];
+  // The two states are said here, and not only by their dates below, because a
+  // date that cannot be read has no line.
+  lines.push('Session: ' + cell(str(card.id)) + (card.archived ? ', archived' : '') + (card.sessionEndedAt ? ', ended' : ''));
+  const folder = cell(str(card.project));
+  const branch = cell(str(card.gitBranch));
+  for (const [label, value] of [
+    // A card with no folder has the label "(unknown)", which says nothing.
+    ['Project', folder && cell(str(card.projectLabel))],
+    ['Folder', folder && folder + (branch ? ' (branch ' + branch + ')' : '')],
+    ['Column', cell(str(card.columnLabel))],
+    ['Started', localTime(card.createdAt)],
+    ['Last active', localTime(card.lastActiveAt)],
+    ['Session ended', localTime(card.sessionEndedAt)],
+    ['Archived', localTime(card.archivedAt)],
+  ]) if (value) lines.push(label + ': ' + value);
+  const leftOff = card.leftOff || {};
+  for (const [label, value, at] of [
+    ['Card text', card.body],
+    ['The user\'s note', card.userNote, card.userNoteAt],
+    ['Where it left off', leftOff.text, leftOff.at],
+  ]) {
+    const text = block(value);
+    const when = localTime(at);
+    if (text) lines.push('', label + (when ? ' (' + when + ')' : '') + ':', text);
+  }
+  return lines.join('\n') + '\n';
+}
+
+// args: what cardArgs() returned. Returns { text } to print or { error }. Apart
+// from cardCommand() for the reason runSearch() is apart from searchCommand().
+//
+// Three reads, and no route of its own. GET /api/resolve?session= answers with
+// the whole card, from the board or the archive, and it came with the search
+// (issue #69), so a server that found the id can also print the card. The card
+// holds a column key and the name the folder had, so the column labels and the
+// names the user gave to projects come from the routes that have them. When
+// one of those two fails, the stored value is printed: the text is what the
+// reader asked for. Never resolveOrCreateSession(): it makes a card, counts as
+// activity, and reopens an ended session.
+async function runCard(args) {
+  const r = await request('GET', '/api/resolve?' + new URLSearchParams({ session: args.id }));
+  if (r.down) return { error: 'the dashboard server did not answer.' };
+  if (!r.ok || !r.json) return { error: (r.json && r.json.error) || ('HTTP ' + r.status) };
+  const stored = r.json.card;
+  if (!stored) {
+    // A server from before the search does not know ?session= and answers "no
+    // card" for every id. Its missing search route is what tells it apart: one
+    // that has the route refuses this request with a 400.
+    if ((await request('GET', '/api/search')).status === 404) {
+      return { error: 'the running server cannot find a card by its id. It is older than this CLI: restart it ' +
+        '(stop the process in data/server.pid, then run ensure-server).' };
+    }
+    return { error: 'no card with id "' + cell(args.id) + '" on the board or in the archive. ' +
+      'For an item of the Issues tab, use: status.js issue show <id>' };
+  }
+  const [columns, projects] = await Promise.all([request('GET', '/api/columns'), request('GET', '/api/projects/summary')]);
+  const column = ((columns.json && columns.json.columns) || []).find((c) => c.key === stored.column);
+  const folder = normalizePath(str(stored.project));
+  const project = folder && ((projects.json && projects.json.projects) || []).find((p) => normalizePath(p.project) === folder);
+  const card = Object.assign({}, stored, {
+    // As the board and the archive show it (withProjectMeta() in lib/store.js).
+    projectLabel: project ? project.projectLabel : stored.projectLabel,
+    columnLabel: column ? column.label : stored.column,
+    // Only archiveCard() sets the date, and every way back to the board clears it.
+    archived: !!stored.archivedAt,
+  });
+  return { text: args.json ? jsonText(card) : cardText(card) };
+}
+
+async function cardCommand() {
+  const args = cardArgs(process.argv.slice(3));
+  if (args.error) fail(args.error);
+  await ensureServer();
+  const r = await runCard(args);
+  if (r.error) fail(r.error);
+  // Exit when the text is written, not before: a card can be longer than what
+  // a pipe takes at once, and process.exit() drops what is still waiting.
+  process.stdout.write(r.text, () => process.exit(0));
 }
 
 async function main() {
@@ -858,6 +1022,7 @@ async function main() {
     case 'end': return claudeEnd();
     case 'issue': return issueCommand();
     case 'search': return searchCommand();
+    case 'card': return cardCommand();
 
     case 'ensure-server': {
       const ok = await ensureServer();
@@ -878,7 +1043,7 @@ async function main() {
     }
     default:
       process.stderr.write('Usage: status.js <hook-user-prompt|hook-stop|hook-post-edit|hook-session-end|' +
-        'set|note|needs-input|done-for-review|end|issue|search|ensure-server|url|whoami> [--flags]\n');
+        'set|note|needs-input|done-for-review|end|issue|search|card|ensure-server|url|whoami> [--flags]\n');
       process.exit(1);
   }
 }
@@ -888,4 +1053,4 @@ async function main() {
 // server.js makes with createServer() and main().
 if (require.main === module) main();
 
-module.exports = { parseArgs, issueFlags, cveFilter, roleLinkMissing, searchArgs, runSearch };
+module.exports = { parseArgs, issueFlags, cveFilter, roleLinkMissing, searchArgs, runSearch, cardArgs, runCard, issueListText, issueNotesText, block, jsonText };

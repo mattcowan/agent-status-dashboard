@@ -207,9 +207,9 @@ the folder and the title, with a tab between them. The newest result is first.
 - One result must contain all the words, but they can be in different fields.
   Upper case and lower case are the same. The words can come before or after
   the flags. Put `--` before a word that starts with `--`.
-- For an item, use its id with `issue show` or `issue notes`. For a card, the
-  id is the session id: open the card on the dashboard, or run
-  `claude --resume <id>` in its folder. A project has no id, so that column
+- For an item, use its id with `issue show` or `issue notes`. For a card, use
+  its id with `card show`. The id of a card is the session id, so you can also
+  run `claude --resume <id>` in its folder. A project has no id, so that column
   shows `-`. An item with no known folder shows its repository or slug.
 - With no `--project` and no `--all`, `search` uses the folder on this
   session's card. If the session has no card, it uses the current folder.
@@ -244,12 +244,40 @@ is not a permitted value. `total` is the number of results before the limit.
 Each result has `kind`, `id`, `title`, `project` (the folder) and `at` (the
 date). For a project, `id` is the folder.
 
+**`card show`** prints one card in full. Use it to read a card that `search`
+found.
+
+```sh
+node bin/status.js card show <id>
+node bin/status.js card show <id> --json
+```
+
+- The text has the headline (or the automatic title), the session id, the
+  project, the folder and branch, the column, the dates, the card text, your
+  note and "where it left off". An empty field is not printed. The dates are in
+  the time zone of the computer.
+- It finds cards on the board and in the archive, in every project. The line
+  with the session id shows `archived` for an archived card and `ended` for a
+  session that ended.
+- `--json` prints the stored card as JSON, with its history. It adds two
+  fields: `archived` (`true` or `false`) and `columnLabel` (the name of the
+  column). `projectLabel` is the name that the Projects view shows.
+- `<id>` must be the full id of one card. If no card has that id, the command
+  prints an error and exits with code 1. It does the same when there is no id,
+  when there is more than one id, and for a flag that it does not know.
+- `card show` does not change your data. It does not create a card, it does
+  not reopen an ended card, and it does not count as activity. If the server
+  does not run, the command starts it.
+
+The card of a session that worked on a security item can contain details that
+are not yet reported. Do not paste it into anything public.
+
 **Session resolution** (so Claude rarely needs to know its id): `--session <id>`
 → the `CLAUDE_CODE_SESSION_ID` env var Claude Code exposes to Bash → the
 most-recently-active non-done card whose project equals the current working
 directory. If no card exists yet (e.g. a `/post-status` in a session that
-predates the hooks), the CLI creates one. `end`, `issue` and `search` do not
-create a card.
+predates the hooks), the CLI creates one. `end`, `issue`, `search` and `card`
+do not create a card.
 
 ## Hooks (installed in `~/.claude/settings.json`)
 
@@ -997,6 +1025,10 @@ where it left off, card text and your note):
 ```sh
 node bin/status.js issue notes example-item
 ```
+
+`issue notes`, `issue list` and `issue prompt` print a space in place of each
+control character, such as the start of a terminal escape sequence. The output
+of `issue show`, and of the other commands with `--json`, has the exact text.
 
 ### The CVSS estimate
 
