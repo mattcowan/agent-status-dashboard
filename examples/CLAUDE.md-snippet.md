@@ -27,10 +27,10 @@ card current — it's how I know what you're doing:
   `node "<DASHBOARD_PATH>/bin/status.js" set --headline "…" --body "…"`
 - **Before you start on a bug or a feature**, look for earlier work on it in this
   project: `node "<DASHBOARD_PATH>/bin/status.js" search "a few words"`. It prints
-  the cards, issue items and projects that contain all the words. Read an item
-  with `issue show <id>`. Add `--all` only when the work can be in another
-  project. The results can contain unreported security details, so never copy
-  them into anything public.
+  the cards, issue items and projects that contain all the words. Read a card
+  with `card show <id>` and an item with `issue show <id>`. Add `--all` only
+  when the work can be in another project. The results can contain unreported
+  security details, so never copy them into anything public.
 - **As the task sprawls** into sub-parts, append bullets instead of rewriting the body:
   `node "<DASHBOARD_PATH>/bin/status.js" note --bullet "…"`
 - **When you finish the turn, declare the outcome** so the card lands in the right column:
