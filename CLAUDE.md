@@ -89,6 +89,8 @@ lib/log-rotate.js    rotates data/server.log to server.log.1 at 1 MB, run by
                      ensureServer() before it opens the log for the spawn.
                      Never throws: a hook must not fail over a log.
 lib/usage.js         usage-limits fetch + tolerant normalizer (undocumented API)
+lib/save-retry.js    how long a store waits before it tries a failed save again
+                     (issue #97). A function of the number of failures.
 lib/settings.js      server-side settings (data/settings.json)
                      A failed write (issue #79) keeps the change in the
                      running server and is reported, never dropped: one log
@@ -592,6 +594,12 @@ npm test                           # node --test in test/, and nowhere else
 - A **corrupt JSON file is backed up, not lost** (`readJsonSafe` renames it
   to a `.corrupt-<timestamp>` sibling and falls back). Keep that behaviour in
   any new file reader.
+- A **save that fails is tried again until it succeeds** (issue #97), in both
+  stores, with the waits of `lib/save-retry.js`. `hasPendingSave()` means
+  "memory is ahead of the disk" and is a flag, not a look at the timer: the
+  fault handlers in `server.js` ask it before the process ends. A row of
+  failures is one log line, and a try that has nothing new to tell sends no
+  `'change'` event. The timer code is written out in each store on purpose.
 - **One card for each session id** (issue #74). An id is on the board or in
   the archive, never in both. `upsertSession()` is the one place that makes a
   card, and it looks in the archive before it does: an archived card comes back
