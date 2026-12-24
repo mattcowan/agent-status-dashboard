@@ -206,8 +206,6 @@ test('a path the file system refuses gets a 400 and the server keeps answering',
 test('a request target the URL parser cannot read gets a 400 and the server keeps answering', async () => {
   // The listener's 400 also covers a real bug in a route, so the error is
   // logged: a server fault must not pass for a client mistake with no trace.
-  // console.error is swapped by hand, not with t.mock.method(), which needs
-  // Node 18.13; package.json allows every Node 18.
   const logged = [];
   const realError = console.error;
   console.error = (...args) => { logged.push(String(args[0])); };

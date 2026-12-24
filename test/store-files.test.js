@@ -26,8 +26,7 @@ const FS_CALLS = ['existsSync', 'readFileSync', 'writeFileSync', 'renameSync', '
 
 // Every fs call made inside run() on a path inside data/: data/ itself or a
 // path under it, not a sibling such as data-old/. The methods are patched by
-// hand and put back in `finally`, not with t.mock.method(), which needs Node
-// 18.13; package.json allows every Node 18.
+// hand and put back in `finally`.
 function watchDataDir(run) {
   const seen = [];
   const dir = path.resolve(DATA_DIR).toLowerCase();

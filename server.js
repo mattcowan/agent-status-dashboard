@@ -1301,8 +1301,8 @@ function createServer(opts) {
     try { extensions.close(); } catch (_) { /* ignore */ }
     srv.close(cb);
     // An idle keep-alive socket would otherwise hold close() open until it
-    // times out. Node 18.2 and later.
-    if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections();
+    // times out.
+    srv.closeAllConnections();
     server = null;
     boundPort = null;
     runBackground = false;
@@ -1484,9 +1484,17 @@ function shutdown() {
 // only when a save is pending; issueStore.flushSync() makes that check itself.
 // A write that fails is dropped here and not lost: flushSync() has scheduled
 // an ordinary save, which tries again and logs its own failure.
+//
+// Through outside(), because a fault handler runs in the async context of the
+// fault. The ordinary save would be set on a timer in the context of the
+// extension that failed, and an error of the dashboard in that timer would
+// then name the extension and keep the server on (issue #81).
 function savePending() {
-  try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
-  try { issueStore.flushSync(); } catch (_) { /* ignore */ }
+  const save = () => {
+    try { if (store.hasPendingSave()) store.flushSync(); } catch (_) { /* ignore */ }
+    try { issueStore.flushSync(); } catch (_) { /* ignore */ }
+  };
+  if (extensions) extensions.outside(save); else save();
 }
 
 // A promise was rejected and nothing handles it (issue #77). Node's default is
@@ -1499,6 +1507,7 @@ function savePending() {
 // handler, a rejection leaves no half-run synchronous code behind, and the
 // extension host cannot trace every rejection to the extension that caused it,
 // so "exit unless it was an extension" would still let one stop the server.
+// A throw is held to that rule all the same: see onUncaughtException().
 // The board is written out all the same, in case this is the first sign of
 // something worse.
 //
@@ -1528,28 +1537,45 @@ function onUnhandledRejection(reason) {
   savePending();
 }
 
+// A throw that nothing caught. The listener's try/catch keeps a request from
+// getting here; this is for a throw from a timer or an event handler.
+//
+// One that came out of an extension's callback turns that extension off, and
+// the server goes on (issue #81). It used to end the process like any other,
+// so an extension that failed in a timer at each start stopped the server
+// again and again. What such a throw leaves half done is the extension's own
+// state, and the extension is unloaded.
+//
+// Every other one still ends the process, with the board saved: a throw in the
+// dashboard's own code, because nothing can say what state it left, and one
+// that cannot be traced to an extension, because it can be either (the user's
+// decision on the issue). claimException() makes that choice, and answers no
+// in every case of doubt. A failure inside it is a case of doubt too.
+//
+// The stack goes through the same redaction as a rejection's reason: it can
+// hold an extension's key. If that itself fails, the text is left out rather
+// than written as it is.
+function onUncaughtException(err) {
+  let claimed = false;
+  try { claimed = !!extensions && extensions.claimException(err); } catch (_) { claimed = false; }
+  if (claimed) { savePending(); return; }
+  let text = '(the error could not be read)';
+  try {
+    const stack = String((err && err.stack) || err);
+    text = extensions ? extensions.redactAll(stack) : stack;
+  } catch (_) { /* the board matters more than the line */ }
+  // eslint-disable-next-line no-console
+  console.error('[server] uncaught: ' + text);
+  savePending();
+  process.exit(1);
+}
+
 // The two handlers for faults nothing else caught. Apart from main() so that a
 // test can install them in a child process with stand-in stores
 // (test/unhandled-rejections.test.js); createServer() never does.
 function installFaultHandlers() {
   process.on('unhandledRejection', onUnhandledRejection);
-  // The listener's try/catch keeps a request from getting here; this is for
-  // a throw from a timer or an event handler. An extension's too: such a
-  // throw still ends the process, because nothing can say what state it left.
-  // So the stack goes through the same redaction as a rejection's reason: it
-  // can hold the extension's key. If that itself fails, the text is left out
-  // rather than written as it is.
-  process.on('uncaughtException', (err) => {
-    let text = '(the error could not be read)';
-    try {
-      const stack = String((err && err.stack) || err);
-      text = extensions ? extensions.redactAll(stack) : stack;
-    } catch (_) { /* the board matters more than the line */ }
-    // eslint-disable-next-line no-console
-    console.error('[server] uncaught: ' + text);
-    savePending();
-    process.exit(1);
-  });
+  process.on('uncaughtException', onUncaughtException);
 }
 
 // `node server.js`: the real stores, the configured port, and the process

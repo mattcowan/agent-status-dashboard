@@ -22,7 +22,7 @@ its project folder, git remote and branch, the model that did the work, and a
 
 ## How it works
 
-- **Zero dependencies.** Pure Node (v18+); nothing to `npm install`. A single
+- **Zero dependencies.** Pure Node (v24+); nothing to `npm install`. A single
   long-lived server process owns `data/board.json`, so many sessions writing at
   once never race.
 - **Auto-starts itself.** The first-prompt hook health-checks the server and
@@ -55,7 +55,7 @@ session had ended. On a card in
 
 ## Setup
 
-Requires **Node 18+**. There is nothing to install — no dependencies, no build
+Requires **Node 24+**. There is nothing to install — no dependencies, no build
 step. Setup is three files you copy, and it matters that you do **all three**:
 the hooks put cards on the board, and the `CLAUDE.md` block is what makes those
 cards say anything.
@@ -1295,7 +1295,7 @@ Each other open tab of the dashboard that runs the extension also loads again, a
 
 A settings dialog sends the extension settings only when you changed one of them in that dialog. So a dialog that was open before a change in a different tab does not undo that change when you save a different setting.
 
-If an extension causes an error when it starts, or in one of its routes, the server turns it off. It does the same when work that the extension started in the background fails, if it can find which extension started the work. The board continues to work. **⚙ Settings** shows the reason. To try again, turn the extension off, save, and turn it on.
+If an extension causes an error when it starts, or in one of its routes, the server turns it off. It does the same when work that the extension started in the background fails, if it can find which extension started the work. The board continues to work. **⚙ Settings** shows the reason. To try again, turn the extension off, save, and turn it on. For some errors the server cannot find the extension. Then the server can stop, and the next hook starts it again: see [the server API](#the-server-api).
 
 When an extension starts again, the server reads the files of its folder again. A module that the extension loads from outside its folder stays in memory until the server restarts.
 
@@ -1395,8 +1395,9 @@ If a handler throws, or its promise rejects, the server turns the extension off.
 
 Handle the errors of background work too:
 
-- **A promise that you do not wait for.** If it rejects and nothing handles it, the server writes one line to its log and continues. It turns the extension off if it can find that the promise came from the extension. It cannot find this for each promise: for example, not when code outside the extension rejects it.
-- **An error that a timer or an event handler throws.** The server saves the board and stops. The next hook starts it again. Use `try` and `catch` in the function that the timer or the event calls.
+- **A promise that you do not wait for.** If it rejects and nothing handles it, the server writes one line to its log and continues. It turns the extension off if it can find that the promise came from the extension. It cannot find this for each promise. For example, it cannot when code outside the extension rejects the promise.
+- **An error that a timer or an event handler throws.** The server writes one line to its log, saves the board, turns the extension off and continues. It does this only if it can find that the error came from the extension. If it cannot, it saves the board and stops, and the next hook starts it again. It cannot find the extension when code outside the extension emits the event, for example a `warning` event of `process`. The server also stops if its own code fails, for example in a call to the API from your timer. Use `try` and `catch` in the function that the timer or the event calls.
+- **Work that continues after the extension stops.** The server does not stop your timers. Stop them in `dispose()`. If such work fails later, the server writes the first error to its log and ignores the subsequent errors.
 
 ### The page API
 
