@@ -254,9 +254,8 @@ test('one summarize() call opens the transcript once and serves all three answer
   const file = tempFile(t, 'session.jsonl', FIXTURES['ordinary session, LF']);
   let opens = 0;
   let fullReads = 0;
-  // Patched by hand rather than with t.mock (Node 18.13+): the repo supports
-  // every Node 18. lib/transcript.js calls through the fs object, so a patch
-  // here is what it sees.
+  // lib/transcript.js calls through the fs object, so a patch here is what it
+  // sees.
   patch(t, 'openSync', (real) => function (p) {
     if (p === file) opens += 1;
     return real.apply(fs, arguments);

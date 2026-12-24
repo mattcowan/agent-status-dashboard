@@ -1,6 +1,6 @@
 {
   "name": "claude-status-dashboard",
-  "version": "1.0.29",
+  "version": "1.0.30",
   "description": "Local Kanban dashboard tracking the status of every Claude Code session.",
   "license": "MIT",
   "author": "Matthew Neil Cowan",
@@ -17,7 +17,7 @@
   ],
   "type": "commonjs",
   "engines": {
-    "node": ">=18"
+    "node": ">=24"
   },
   "bin": {
     "claude-status": "bin/status.js"

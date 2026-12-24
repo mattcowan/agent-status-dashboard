@@ -32,6 +32,42 @@ test('create needs a kind and a title', () => {
   assert.match(s.create({ kind: 'feature', title: 'x' }).error, /kind must be one of/);
 });
 
+test('a value of any type is an error in every field, and never a throw', () => {
+  // String({ toString: null }) throws. For an extension that is more than a
+  // bad answer: a throw in a store ends the server (claimException() in
+  // lib/extensions.js), so the stores answer bad input with { error }.
+  const s = freshStore();
+  const id = s.create(Object.assign({ id: 'typed' }, UPSTREAM)).issue.id;
+  const odd = [{ toString: null }, { toString: 7, valueOf: null }, [{ toString: null }], {}, [], 7, true];
+  for (const value of odd) {
+    const what = JSON.stringify(value);
+    assert.match(s.update(id, { kind: value }).error, /kind must be one of/, what);
+    assert.match(s.update(id, { status: value }).error, /^status for a upstream item must be one of/, what);
+    assert.match(s.create({ kind: value, title: 'x' }).error, /kind must be one of/, what);
+    assert.match(s.create(Object.assign({ id: value }, UPSTREAM)).error, /^id must be text/, what);
+    for (const key of Object.keys(s.get(id)).concat(['note', 'prUrls', 'addPrUrl', 'cve', 'triage', 'issueDraft', 'sessions', 'role', 'nosuchkey'])) {
+      assert.doesNotThrow(() => s.update(id, { [key]: value }), key + ' ' + what);
+      assert.doesNotThrow(() => s.link(id, { session: 'sess-1', [key]: value }), key + ' ' + what);
+    }
+  }
+  assert.strictEqual(s.get(id).kind, 'upstream');
+  assert.strictEqual(s.get(id).status, 'found');
+});
+
+test('a file with an item whose kind is not text still loads the others', () => {
+  const file = tmpFile();
+  const s = new IssueStore(file);
+  s.create(Object.assign({ id: 'good' }, UPSTREAM));
+  s.create(Object.assign({ id: 'odd' }, UPSTREAM));
+  s.flushSync();
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  (saved.issues || saved.items).odd.kind = { toString: null };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const realError = console.error;
+  console.error = () => {};
+  try { assert.deepStrictEqual(new IssueStore(file).list().map((i) => i.id), ['good']); } finally { console.error = realError; }
+});
+
 test('a bug in our own project takes the GitHub statuses', () => {
   const s = freshStore();
   const r = s.create({ kind: 'bug', title: 'Low bug', repo: 'GatherPress/gatherpress', status: 'drafted' });

@@ -377,12 +377,45 @@ lib/extensions.js    the extension host (issue #68). An extension is a folder
                      the rejection can name the instance that started the
                      work, and that instance is turned off. A new call into
                      extension code must go through running.run() as well.
-                     Tracing is a best effort (a promise rejected from
-                     outside the extension's calls has no entry, and it was
-                     only run on Node 24), so staying up must never depend
-                     on it. A throw out of an extension's timer or event
-                     handler is still an uncaughtException, and still ends
-                     the process. Both handlers log through redactAll().
+                     Tracing is a best effort, and it differs between Node
+                     versions (the comment at `running` has the list), so
+                     for a rejection staying up must never depend on it.
+                     A throw out of an extension's timer or event handler
+                     (issue #81) reaches onUncaughtException() in server.js,
+                     and there it does: claimException() answering true
+                     turns the extension off and the process GOES ON; every
+                     other error is logged, the board is saved, and the
+                     process ends with code 1 (the user's decision: only an
+                     error that names an extension keeps the server on). So
+                     every doubt in claimException() must be a false.
+                     The entry alone is not enough, because it follows
+                     everything started under it: the store's save timer,
+                     set inside an api.write call, would name the extension
+                     when the dashboard's own code fails in it. Three things
+                     keep the two apart, each with a test that fails without
+                     it:
+                       * outside() runs the dashboard's code with no entry.
+                         Every function that server.js gives the host, and
+                         every use of `res`, goes through it, and so does
+                         savePending(). A new way from an extension into the
+                         dashboard must as well;
+                       * an error that a `core` function throws while the
+                         extension's callback calls it is in ownFaults, and
+                         ends the process. So the stores must go on
+                         answering bad input with { error } and not a throw;
+                       * an error whose stack holds only files of the
+                         dashboard ends it too (onlyOwnCode()): the net
+                         under a call that somebody adds without outside().
+                         The exception is an error that left a function the
+                         extension holds (badCalls), because it can hand
+                         that function itself to a timer and then be in no
+                         line of the stack. So every object with functions
+                         that an extension gets is made by handOut().
+                     The reverse holds as well: whatever calls into the
+                     extension needs the entry, an abort() that runs its
+                     listeners included. test/unhandled-rejections.test.js
+                     covers both sides.
+                     Both handlers log through redactAll().
                      The process goes on after flushSync() now, so a
                      flushSync() that fails must leave a save pending (both
                      stores schedule one before they rethrow).
