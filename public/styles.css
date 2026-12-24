@@ -41,8 +41,17 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+/* scroll-padding: what gets focus, or is scrolled to, stops below the header
+   when that stays at the top, and not behind it (WCAG 2.4.11). app.js sets
+   --topbar-h (syncHeaderHeight()); it is 0 while the header scrolls away. */
+html { height: 100%; scroll-padding-top: var(--topbar-h, 0px); }
 body {
+  margin: 0;
+  /* At LEAST the window's height, not exactly it. A sticky element stays
+     inside its parent, and the header's parent is the body: with height: 100%
+     the body ended one window down, and the header scrolled away with it on
+     every longer page (issue #85). */
+  min-height: 100%;
   background: var(--bg);
   color: var(--text);
   font: 14px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -56,10 +65,24 @@ header.topbar {
   padding: 14px 20px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
+  position: relative; /* and sticky in a window with room for it, below */
   z-index: 10;
   flex-wrap: wrap;
+}
+/* The header stays at the top only where it leaves room for the page (the
+   user's decision on issue #85). It is as tall as its controls need: on the
+   Board tab 174px at 1280px wide, 265px at 800px, and 597px at 320px, which is
+   83% of a 720px window. In a smaller window it scrolls away with the page.
+   With cards selected it is taller, for the selection bar is part of it: 230px
+   at 1280px wide, and 322px at 901x600, 54% of the smallest window that pins it.
+
+   A side panel takes --side-w (420px) from the page, so while one is open the
+   window has to be that much wider to give the header the same room. */
+@media (min-width: 901px) and (min-height: 600px) {
+  header.topbar { position: sticky; top: 0; }
+}
+@media (max-width: 1320px) {
+  body.side-open header.topbar { position: relative; top: auto; }
 }
 .topbar h1 {
   font-size: 16px;

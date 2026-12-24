@@ -790,8 +790,13 @@ your filters hide part of what it will sweep: the filters are on the second
 row, which is hidden on those tabs, so what the button will take is not on
 screen. The second row holds the board filters and the sort, and it is hidden
 outright on the Projects and Archive tabs rather than left sitting above a
-view it cannot filter. Both rows are inside the one sticky header, so the
-filters travel with the tabs.
+view it cannot filter. Both rows are inside the one header, so the filters
+travel with the tabs.
+
+The header stays at the top of the window while you scroll, if the window is
+more than 900 pixels wide and at least 600 pixels high. In a smaller window it
+scrolls away with the page, because it would cover too much of it. While a side
+panel is open, the window must be more than 1320 pixels wide.
 
 A **skip link** (first Tab stop) jumps past the whole header to the current
 panel. Your last tab is remembered.

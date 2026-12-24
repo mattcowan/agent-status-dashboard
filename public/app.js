@@ -1626,9 +1626,9 @@ function issueToast(note, text) {
   if (!box) return;
   clearTimeout(issueToastTimer);
   // The note is the last thing in the head, and it is empty right now, so the
-  // end of the head says where it will be. The header is sticky and covers
-  // what is behind it, but only for the first window of a long page: after
-  // that it scrolls away too, and its bottom is above the window.
+  // end of the head says where it will be. The header covers what is behind it
+  // where it stays at the top. In a small window it scrolls away with the page
+  // (issue #85), and its bottom is then above the window.
   const end = note.parentElement.getBoundingClientRect().bottom;
   const top = Math.max(0, document.querySelector('header.topbar').getBoundingClientRect().bottom);
   const seen = end > top + 20 && end <= window.innerHeight;
@@ -4212,6 +4212,29 @@ BOARD_SCROLLS.forEach((pair) => {
   if (typeof ResizeObserver === 'function') new ResizeObserver(syncBoardScroll).observe(board);
 });
 
+// ----- the header that stays at the top -----
+
+// The height that the header takes from the top of the window, as --topbar-h,
+// for the page's scroll-padding (styles.css). Without it, Shift+Tab up a long
+// page puts focus on a control behind the header, where nobody sees it (WCAG
+// 2.4.11). 0 while the header scrolls away with the page: whether it stays is
+// decided in styles.css only, and read from there, so the conditions are
+// written once.
+//
+// The height is measured, not a constant: the header wraps with the width of
+// the window, loses its second row on the other tabs, and gets a third one
+// while cards are selected. The observer covers all of those. It does not see
+// a window that only gets lower or a panel that opens, so 'resize' and
+// syncSidePanels() call this too.
+function syncHeaderHeight() {
+  const header = document.querySelector('header.topbar');
+  const height = getComputedStyle(header).position === 'sticky' ? Math.ceil(header.getBoundingClientRect().height) + 8 : 0;
+  document.documentElement.style.setProperty('--topbar-h', height + 'px');
+}
+if (typeof ResizeObserver === 'function') new ResizeObserver(syncHeaderHeight).observe(document.querySelector('header.topbar'));
+window.addEventListener('resize', syncHeaderHeight, { passive: true });
+syncHeaderHeight();
+
 // ---------- card actions ----------
 
 // ----- selection mode (issue #34) -----
@@ -5583,8 +5606,10 @@ function syncSidePanels() {
   });
   // A panel beside the page takes 420px from the board. Columns that fitted
   // may not fit now, and the scrollbar that reaches them has to be there at
-  // once: this is the case it was made for.
+  // once: this is the case it was made for. The header can stop staying at the
+  // top for the same reason.
   syncBoardScroll();
+  syncHeaderHeight();
 }
 // A window that is resized across the width (or zoomed) changes which case
 // applies while the panel is open.

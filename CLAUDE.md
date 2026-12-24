@@ -708,6 +708,20 @@ One file, no framework, no build. Conventions in force:
   net under that, and it runs a frame late. The Issues board has a bar of its
   own, `#issueScroll`: `BOARD_SCROLLS` lists the pairs, and one function syncs
   both.
+- **The header stays at the top in large windows only** (issue #85, the user's
+  decision). styles.css decides it: more than 900px wide, at least 600px high,
+  and more than 1320px wide while a side panel is open. On the Board tab the
+  header is 597px high at 320px wide, so a header that always stays would leave
+  nothing of the page. Two things to keep:
+  - `body` has `min-height: 100%` and never `height: 100%`. A sticky element
+    stays inside its parent, so a body of one window's height takes the header
+    away with it on a longer page. Nothing fails when that comes back; the
+    header only scrolls away again.
+  - `syncHeaderHeight()` gives the page a `scroll-padding-top` of the header's
+    height. Without it, Shift+Tab up a long board put 19 of 60 controls behind
+    the header. It reads from the computed style whether the header stays, so
+    the conditions are written once. A change that can make the header stay or
+    go with no change of its size must call it (`syncSidePanels()` does).
 - **The Issues tab has two layouts and one render** (issue #75).
   `renderIssues()` draws the list or the board into the same `#issueList`, so
   every guard in it holds for both; do not give the board a render of its own.
