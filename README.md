@@ -1288,6 +1288,8 @@ The folder name is the name of the extension. Use lower-case letters, digits and
 
 A folder must have `server.js`, `client.js`, or both. The page can load only `client.js` and `client.css`. No URL gives a different file of the folder.
 
+If the extension has tests, run them from its own folder. `npm test` in the folder of the dashboard runs only the tests of the dashboard.
+
 `extension.json` can have these keys:
 
 | Key | Value |

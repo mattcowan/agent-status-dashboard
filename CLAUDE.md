@@ -463,8 +463,20 @@ exceptions:
 node server.js                     # foreground; usually already running
 node bin/status.js ensure-server   # start only if down
 node bin/status.js url             # print the dashboard URL
-npm test                           # node --test over test/
+npm test                           # node --test in test/, and nowhere else
 ```
+
+- **`npm test` is `cd test && node --test`** (issue #87). With no `cd`,
+  `node --test` also finds the tests of every installed extension, because
+  `extensions/` is below this folder. `node --test test/` is not the shorter
+  way to say it: an argument is a glob or a file, so that is an error ("Cannot
+  find module"). A glob (`test/*.test.js`) works too. The `cd` is there
+  because it is also right on older versions of Node, where a glob fails under
+  Windows and nothing would say why. `test/npm-test-scope.test.js` runs
+  the script from `package.json` over a small tree and fails if an extension's
+  test runs. One consequence: a file you name is relative to `test/`, so it is
+  `npm test -- store-files.test.js`. An extension's tests run from its own
+  folder.
 
 - **Front-end changes** (`public/*`) need only a browser reload. Everything is
   served with `Cache-Control: no-store`, so there is no cache to bust.
