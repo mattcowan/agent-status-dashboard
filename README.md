@@ -1477,6 +1477,11 @@ data/                board.json, archive.json, settings.json, usage.json,
   stays in the archive with a new id.
 - Writes are atomic (temp file + rename) and debounced, and a corrupt file is
   backed up rather than lost.
+- If the server cannot write the file of the board or of the items, it keeps the
+  change and tries again until it succeeds. The first wait is one second, and
+  the longest is one minute. The log has one line for the failure and one line
+  for the save that succeeds. If the server stops while the disk still refuses,
+  the change is lost.
 
 ### Size limits
 
