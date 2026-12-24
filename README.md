@@ -1061,7 +1061,8 @@ title, the status, the severity level, the CVSS estimate, the bug bounty state
 and the repository. A row also shows **⚑ Needs triage** when `triage` is set, and
 **CVE eligible** when `cveEligible` is set and `cve` is empty. When `cve` is
 set, the row shows the CVE id. When the item has pull request links, the row
-shows how many, such as **2 PRs**. An open item shows:
+shows how many, such as **2 PRs**. A row with a dashed gray edge is an item that
+is merged, closed or disclosed. An open item shows:
 
 - **⚑ Needs triage** and the reason, when `triage` is set.
 - **Actions.** For a bug or an upstream bug:

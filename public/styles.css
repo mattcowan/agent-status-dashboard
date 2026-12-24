@@ -1216,7 +1216,23 @@ a.badge.branch:hover { border-color: var(--accent-plain); background: var(--pane
 }
 .issue.issue-security { border-left-color: var(--danger-text); }
 .issue.issue-bug { border-left-color: var(--flag-text); }
-.issue.is-done { opacity: .78; }
+/* A done item is flat: it has no shadow, and its frame is dashed and gray where
+   an open item has a solid one with the color of its kind (the kind is in
+   words in the row). It was opacity: .78 before, which took the text with it:
+   links, badges and muted text fell to 3.29:1 in the light theme and 3.53:1 in
+   the dark one (issue #84), under the 4.5:1 of WCAG 1.4.3. So change the box
+   here and never the text.
+
+   --panel-2 and not the page's own --bg, which would look flatter still: on
+   --bg the accent and danger text are 4.40:1 in the light theme. The dashes
+   are the part that stays in forced colors, where the browser drops the shadow
+   and paints both backgrounds the same. */
+.issue.is-done {
+  background: var(--panel-2);
+  box-shadow: none;
+  border-style: dashed;
+  border-left-color: var(--done);
+}
 .issue > summary {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
   padding: 10px 14px;
@@ -1386,9 +1402,8 @@ button.danger-ghost { color: var(--danger-text); }
 }
 .issue-card.issue-security { border-left-color: var(--danger-text); }
 .issue-card.issue-bug { border-left-color: var(--flag-text); }
-/* No fade for a done item here: the column says it, and at .78 the badge text
-   falls under 4.5:1. */
-.issue-card > .issue, .issue-card > .issue.is-done { background: none; border: 0; box-shadow: none; opacity: 1; }
+/* A done item looks like the others here: the column says that it is done. */
+.issue-card > .issue, .issue-card > .issue.is-done { background: none; border: 0; box-shadow: none; }
 .issue-card > .issue > summary { cursor: grab; }
 .issue-card > .issue > summary:active { cursor: grabbing; }
 .issue-card .issue-title { flex-basis: 100%; }
