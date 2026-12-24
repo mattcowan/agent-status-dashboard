@@ -1,7 +1,7 @@
 'use strict';
 
 // Claude Session Status Dashboard — local server.
-// Zero external dependencies: node:http, node:fs, node:path, node:url only.
+// Zero external dependencies: only modules that come with Node.
 // Serves the Kanban UI (public/) and a small JSON REST API. A single instance
 // owns data/board.json, so concurrent writes from many sessions are serialized.
 
@@ -11,7 +11,7 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const url = require('url');
+const querystring = require('querystring');
 
 const config = require('./lib/config');
 const { Store, isReservedId } = require('./lib/store');
@@ -1101,12 +1101,41 @@ function securityHeaders(framing) {
   return headers;
 }
 
+// The path and the query of a request target, for example
+// "/api/board?light=1". A client may also send a whole address there
+// ("http://127.0.0.1:4787/api/board"), as it does to a proxy.
+//
+// This replaced url.parse(), which Node deprecated (DEP0169, issue #88), and
+// it reads a target the way that did. URL reads the query, and it throws for
+// an address it cannot read, which listener() answers with a 400. But its
+// `pathname` is NOT used, for a reason that is easy to undo by accident: URL
+// resolves "." and ".." in a path, and "%2e%2e" too. "/../server.js" would
+// arrive here as "/server.js", so serveStatic() could no longer tell a path
+// that leaves public/ (403) from a file that is not there (404), and
+// "/x/../api/board" would be an API request. So the path is cut from the
+// target as it was sent. A backslash counts as a slash, as it did before.
+//
+// The base goes in front of a path as text. As the second argument of URL it
+// would let "//name/x" name a host, and the path would be "/x".
+//
+// querystring.parse() and not `searchParams`: it gives an array for a key that
+// is there two times and '' for a key with no value, which is what the routes,
+// and the `query` an extension's handler gets, have always been given.
+const TARGET_BASE = 'http://localhost';
+function readTarget(target) {
+  const address = new URL(target.startsWith('/') ? TARGET_BASE + target : target, TARGET_BASE);
+  const pathname = target
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/\\?#]*/i, '')
+    .split(/[?#]/, 1)[0]
+    .replace(/\\/g, '/');
+  // Empty for an address with no path at all ("http://127.0.0.1:4787").
+  return { pathname: pathname || '/', query: querystring.parse(address.search.slice(1)) };
+}
+
 function route(req, res) {
   const headers = securityHeaders(settings.getSettings().framing);
   for (const name of Object.keys(headers)) res.setHeader(name, headers[name]);
-  const parsed = url.parse(req.url, true);
-  // url.parse() answers a null pathname for a target with no path at all.
-  const pathname = parsed.pathname || '/';
+  const { pathname, query } = readTarget(req.url);
   if (req.method === 'GET' && pathname === '/api/events') {
     // The stream is a read like any other, so it gets the read's check (a
     // loopback Host). It used to return before handleApi(), where that check
@@ -1116,7 +1145,7 @@ function route(req, res) {
     return handleEvents(req, res); // long-lived stream; never goes via sendJson
   }
   if (pathname.startsWith('/api/')) {
-    handleApi(req, res, pathname, parsed.query).catch((err) => {
+    handleApi(req, res, pathname, query).catch((err) => {
       if (!res.headersSent) sendJson(res, 500, { error: err.message });
       else { try { res.end(); } catch (_) { /* ignore */ } }
     });
@@ -1571,4 +1600,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { createServer, securityHeaders, installFaultHandlers };
+module.exports = { createServer, securityHeaders, readTarget, installFaultHandlers };
