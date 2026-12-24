@@ -490,7 +490,11 @@ npm test                           # node --test in test/, and nowhere else
   `readJsonSafe()` renames a corrupt one aside, so a plain `new Store()` in a
   suite can move a file in the user's `data/`. With the option the store reads
   and writes no file (`test/store-files.test.js` pins this). Preserve that
-  property in any new suite. The option covers `Store` only: `lib/settings.js`,
+  property in any new suite. A suite that needs the real files of a `Store`
+  copies `lib/` to a temp folder and loads the store from there, because the
+  store uses the `data/` folder beside its own `lib/`:
+  `test/archive-write-order.test.js` is the pattern, and it can stop a save after
+  any write. `files: false` covers `Store` only: `lib/settings.js`,
   `lib/pending-ends.js` and `lib/skip-prompts.js` have their own `data/` paths,
   so a suite that uses them must point them at a temp folder or a stand-in.
 - **A test of a CLI subcommand must not spawn `bin/status.js`.** Almost every
@@ -563,6 +567,22 @@ npm test                           # node --test in test/, and nowhere else
   `_scheduleSave()`, which debounces 120 ms and then does an **atomic write**
   (temp file + rename), falling back to an in-place write on Windows `EPERM`.
   One `'change'` event fires per debounced save, so an SSE burst is coalesced.
+- **A card that moves is in the file that gains it before it leaves the file
+  that loses it** (issue #80). The process can stop between two writes, and
+  "board, then archive" for every save lost a card that was just archived.
+  `_writeFiles()` has the order: a save that puts a card in the archive writes
+  the board with that card still in it, then the archive, then the board without
+  it; every other save writes the board, and the archive only when it changed.
+  Three things depend on it:
+  - A card goes from the board to the archive only through `_putInArchive()`,
+    and back only through `_takeFromArchive()`. The first one tells the save
+    which cards are new in the archive. The second one records in
+    `takenFromArchive` which entry `archive.json` can still have.
+  - A board card with an `archivedAt`, in Done, is a card that a stop caught on
+    its way. `mergeDoubledCards()` puts it in the archive at the next start. So
+    nothing else may set `archivedAt` on a card that stays on the board.
+  - The archive never goes first. If `archive.json` cannot be written, the save
+    fails there, and every other change of the board is on the disk already.
 - **Paths are compared through `normalizePath()`** (separators folded to `\`,
   lowercased). Every place that groups by project — `listCards()`,
   `projects()`, `projectSummary()`, `resolveByProject()` — must go through it,
@@ -578,13 +598,15 @@ npm test                           # node --test in test/, and nowhere else
   to Working through `_bringBack()`. Anything new that puts a card on the board
   must keep that. `getCardAnywhere()` reads the board first, so a second, empty
   card hides the archived text from `issue notes` and the Issues tab.
-  `mergeDoubledCards()` repairs pairs from an older version, or from a stop
-  between the two file writes. It runs in `startBackground()`, not in the
+  `mergeDoubledCards()` repairs pairs from an older version, and pairs from a
+  stop between two file writes. It runs in `startBackground()`, not in the
   constructor, because an `EADDRINUSE` loser builds a Store too. It puts the
   archived text above the board card's own, because `_capBody()` trims from the
   top and only the archived text has a backup. A card that leaves the archive
   keeps the entry's `archivedAt` in `takenFromArchive`, so an entry that a
   failed write of `archive.json` left behind is dropped and not merged again.
+  Only a real merge copies `archive.json` first: a pair from a stop is one card
+  twice, and the copy is as large as the archive.
   With no session id, `bin/status.js` makes the id from the WHOLE folder path
   (`folderSessionId()`). An id that two folders can share lets a command in one
   project bring back and overwrite the card of another. Pairs from the time
