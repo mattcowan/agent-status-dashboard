@@ -1541,6 +1541,13 @@ body.side-open { padding-right: var(--side-w); }
 /* The extension's own content. min-height: 0 lets it scroll inside the panel
    instead of stretching the panel past the window. */
 .side-body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.side-count {
+  display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px;
+  border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+  color: #fff; background: var(--accent);
+}
+.side-count:empty { display: none; }
+@media (forced-colors: active) { .side-count { border: 1px solid ButtonText; } }
 .side-toggle[aria-expanded="true"] { border-color: var(--accent-plain); color: var(--text); }
 
 /* An extension's tab panel: the padding the Projects view has, so a tab that

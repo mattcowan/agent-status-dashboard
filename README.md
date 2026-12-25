@@ -1443,7 +1443,7 @@ Dashboard.extend('<name>', (api) => {
 | `api.redraw()` | Draws the board and the Issues list again from the data that the page has. |
 | `api.showCard(id)` | Goes to a card on the board or in the archive, and puts focus on it. Returns a promise for `{ shown: true, where }`, or for `{ shown: false, why }` when the page does not show that card. If a side panel covers the card, the page closes the panel. |
 | `api.addTab({ id, label, render, onShow })` | Adds a tab. `render(panel)` runs one time. `onShow()` runs each time the tab opens. Returns `{ panel, setCount(n), show() }`. |
-| `api.addPanel({ id, label, title, render, onOpen, onClose })` | Adds a panel at the right side, with a button in the top bar. `render(body)` runs one time. Returns `{ body, open(), close(), isOpen() }`. |
+| `api.addPanel({ id, label, title, render, onOpen, onClose })` | Adds a panel at the right side, with a button in the top bar. `render(body)` runs one time. Returns `{ body, open(), close(), isOpen(), setCount(n, words) }`. `setCount` shows a number on the button, and `words` tells a screen reader what the number is. |
 | `api.cardBadge(fn)` | `fn({ card, archived })` returns an element for the badge row of a card, or nothing. A card on the board has the same fields as in `api.state()`. |
 | `api.issueBadge(fn)` | `fn({ issue })` returns an element for the closed row of an item, or nothing. The row is one control, so do not put a button or a link in the element. |
 | `api.issueSection(fn)` | `fn({ issue })` returns an element for an open item, or nothing. |

@@ -5821,6 +5821,10 @@ function addSidePanel(name, opts) {
     type: 'button', class: 'ghost small side-toggle', 'aria-expanded': 'false', 'aria-controls': domId,
     onclick: () => setSidePanel(ext.openPanel === key ? '' : key, true),
   }, [String(o.label || title)]);
+  // A number beside the label, for what waits in the panel (setCount below).
+  // Words with it, because a bare number says nothing to a screen reader.
+  const count = el('span', { class: 'side-count' }, []);
+  button.append(count);
   // Before ⚙ Settings, with the other controls that mean the same on every tab.
   const settingsBtn = document.getElementById('settingsOpen');
   settingsBtn.parentNode.insertBefore(button, settingsBtn);
@@ -5837,6 +5841,15 @@ function addSidePanel(name, opts) {
     open() { setSidePanel(key, true); },
     close() { if (ext.openPanel === key) setSidePanel('', true); },
     isOpen() { return ext.openPanel === key; },
+    // setCount(3, 'things need attention'); 0 or nothing takes it away.
+    setCount(n, words) {
+      const on = Number.isInteger(n) && n > 0;
+      const text = on ? String(n) : '';
+      if (count.textContent !== text) count.textContent = text;
+      // A name of its own: "Assistant, 3 things to look at". The text alone
+      // would be read as one word, "Assistant3".
+      button.setAttribute('aria-label', String(o.label || title) + (on ? ', ' + n + (words ? ' ' + words : '') : ''));
+    },
   };
 }
 

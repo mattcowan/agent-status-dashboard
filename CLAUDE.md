@@ -827,7 +827,8 @@ One file, no framework, no build. Conventions in force:
   - *beside* it (`addTab`, `addPanel`, `settingsSection`): the extension gets
     an element of its own that `render()` never touches. A tab joins the real
     tablist (`TABS` is pushed to, so roving tabindex and the arrow keys just
-    work); a side panel lives in `#sidePanels`, outside `<main>`.
+    work); a side panel lives in `#sidePanels`, outside `<main>`. `setCount()` on the
+    panel's handle puts a number on its button in place, like a tab's.
   An extension's tab and open panel are persisted (`view: 'ext:name:id'`,
   `sidePanel: 'name:id'`), validated by shape on read, and only restored when
   an extension registers exactly that key (`ext.wantedView`/`wantedPanel`),
