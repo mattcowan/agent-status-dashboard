@@ -19,6 +19,7 @@ const settingsLib = require('./lib/settings');
 const origin = require('./lib/origin');
 const pendingEnds = require('./lib/pending-ends');
 const hibearnate = require('./lib/hibearnate');
+const machineLib = require('./lib/machine');
 const issues = require('./lib/issues');
 const extensionsLib = require('./lib/extensions');
 const searchLib = require('./lib/search');
@@ -40,6 +41,7 @@ let store = null;        // the board (lib/store.js)
 let issueStore = null;
 let settings = null;     // { getSettings, updateSettings, saveError } (lib/settings.js)
 let usage = null;        // lib/usage.js
+let machine = null;      // a Machine (lib/machine.js): what Hibearnate reports
 let repo = null;         // lib/repo.js
 let skipPrompts = null;  // lib/skip-prompts.js
 // The extension host (issue #68, lib/extensions.js): which extensions run,
@@ -267,6 +269,10 @@ function extensionCore() {
     // setting it has to follow (the watched columns, say) without a new call
     // for each. The README's table says "all the server settings".
     settings: () => settings.getSettings(),
+    // What the two strips under the header show. Both answers come from
+    // memory or one small file: an extension cannot start a usage fetch here.
+    machine: () => machine.read(),
+    usage: () => usage.getSnapshot(),
     moveCard: (id, column) => store.moveCard(id, column, false),
     setCardNote: (id, text) => store.updateCard(id, { userNote: text }),
     updateIssue: (id, patch, who) => issueStore.update(id, patch, who),
@@ -746,6 +752,12 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, await usage.fetchUsage({ manual: true }));
   }
 
+  // The laptop, as Hibearnate reports it (lib/machine.js). Read only: the
+  // power mode is changed in Hibearnate's own menu and nowhere else.
+  if (method === 'GET' && pathname === '/api/machine') {
+    return sendJson(res, 200, machine.read());
+  }
+
   // Server-side settings
   if (method === 'GET' && pathname === '/api/settings') {
     return sendJson(res, 200, settings.getSettings());
@@ -1211,6 +1223,8 @@ let generation = 0;
 //                saveError may be left out; a test passes settingsLib.createSettingsStore(null), which never
 //                touches the disk)
 //   usage        { maybeRefresh, getSnapshot, fetchUsage, MIN_INTERVAL_MS }
+//   machine      a Machine (lib/machine.js); the real one reads Hibearnate's
+//                status file, so a test on Windows passes new Machine({})
 //   repo         { webUrl, webUrlAsync }
 //   skipPrompts  { hasPendingSkip }
 //   background   false turns off the busy lease, the pending-end drain, the
@@ -1236,6 +1250,7 @@ function createServer(opts) {
   // Required here, not at the top of the file: lib/usage.js reads
   // data/usage.json as it loads, and a test that passes a stand-in must not.
   usage = o.usage || require('./lib/usage');
+  machine = o.machine || new machineLib.Machine({ file: machineLib.statusFile(process.env, process.platform) });
   repo = o.repo || require('./lib/repo');
   skipPrompts = o.skipPrompts || require('./lib/skip-prompts');
   runBackground = o.background !== false;
@@ -1331,6 +1346,16 @@ function startBackground() {
   pruneWatchedColumns();
   startBusyLease();
   timers.push(setInterval(drainPendingEnds, 60 * 1000).unref());
+  timers.push(setInterval(watchMachine, machineLib.TICK_MS).unref());
+}
+
+// Look at Hibearnate's status file (lib/machine.js), and tell the open pages
+// when the mode or a warning changed. The same event as a board change: the
+// page asks for the machine on every refresh, and this is rare.
+function watchMachine() {
+  try {
+    if (machine && machine.tick()) sseBroadcast('event: changed\ndata: {}\n\n');
+  } catch (_) { /* best effort: a status file must never take the server down */ }
 }
 
 // Tell Hibearnate whether any session is busy (issue #36 — see

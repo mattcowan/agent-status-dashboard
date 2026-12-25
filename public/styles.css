@@ -390,6 +390,27 @@ button.is-off:hover { border-color: var(--border); }
 .u-controls button[aria-disabled="true"] { opacity: .55; cursor: progress; }
 .u-controls .u-info { cursor: help; color: var(--muted-2); }
 
+/* The laptop, as Hibearnate reports it: warnings first, then one line that
+   opens to the numbers. */
+.machine-strip {
+  padding: 6px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.machine-strip summary { cursor: pointer; width: fit-content; max-width: 100%; }
+.machine-strip summary:focus-visible { outline: 2px solid var(--accent-plain); outline-offset: 2px; border-radius: 3px; }
+.m-alerts { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.m-alert { display: flex; align-items: baseline; gap: 8px; color: var(--warn-text); }
+.m-alert.critical { color: var(--danger-text); font-weight: 600; }
+.m-alert .m-text { overflow-wrap: anywhere; max-width: 110ch; }
+.m-alert button { flex: none; }
+.m-facts { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 8px 0 4px; }
+.m-facts > div { display: flex; gap: 6px; max-width: 100%; }
+.m-facts dt { font-weight: 550; color: var(--text); white-space: nowrap; }
+.m-facts dd { margin: 0; overflow-wrap: anywhere; }
+
 /* Board — horizontal scroll so any number of columns fits */
 .board {
   display: flex;

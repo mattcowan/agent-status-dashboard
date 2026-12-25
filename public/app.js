@@ -38,6 +38,10 @@ const state = {
   openHistory: new Set(),  // card ids whose History section is expanded (kept across refreshes)
   fillWidth: true,         // columns grow to fill wide screens (persisted)
   expanded: new Set(),     // card ids explicitly expanded (default is collapsed; persisted)
+  machine: null,           // last /api/machine payload: the laptop, as Hibearnate reports it
+  // Laptop warnings the user hid, as "id since". A warning that ends and comes
+  // back has a new time, so it shows again (persisted).
+  hiddenAlerts: new Set(),
   notify: false,           // desktop notifications on Needs Input / review (persisted)
   usage: null,             // last usage-limits snapshot from /api/usage
   noteEditing: null,       // card id whose personal-note editor is open (one at a time)
@@ -181,6 +185,8 @@ function loadPrefs() {
     // renderIssueStatusFilter() falls back to Open when the key is not offered.
     state.issueStatus = typeof p.issueStatus === 'string' && /^[a-z-]{0,40}$/.test(p.issueStatus) ? p.issueStatus : 'open';
     state.expanded = new Set(Array.isArray(p.expanded) ? p.expanded : []);
+    state.hiddenAlerts = new Set((Array.isArray(p.hiddenAlerts) ? p.hiddenAlerts : [])
+      .filter((k) => typeof k === 'string' && k.length <= 120).slice(-30));
   } catch (_) { /* storage unavailable — keep defaults */ }
 }
 
@@ -200,6 +206,7 @@ function savePrefs() {
       // waiting for its extension to load, keep remembering it: setView()
       // saves at boot, before any extension script has run.
       sidePanel: ext.openPanel || ext.wantedPanel,
+      hiddenAlerts: Array.from(state.hiddenAlerts).slice(-30),
     }));
   } catch (_) { /* best effort */ }
 }
@@ -508,6 +515,7 @@ async function refresh() {
   // so a hook that looks at the page sees the cards it is about.
   extNodes('refresh', null);
   refreshUsage(); // fire-and-forget; strip renders when it lands
+  refreshMachine(); // the same
   await refreshProjects();
   document.getElementById('refreshNote').textContent = 'updated ' + new Date().toLocaleTimeString();
   if (state.view === 'archive') refreshArchive();
@@ -4618,6 +4626,142 @@ function renderUsage() {
   }
 }
 
+// ---------- the laptop (Hibearnate's report) ----------
+
+async function refreshMachine() {
+  let r;
+  try { r = await api('GET', '/api/machine'); } catch (_) { return; /* the server is down; the next poll asks again */ }
+  // An older server has no such route: a 404, and no strip.
+  state.machine = r.ok && r.json ? r.json : null;
+  renderMachine();
+}
+
+function alertKey(a) { return a.id + ' ' + (a.since || ''); }
+
+// One line that answers "will this laptop stay awake, and why". Pure, with the
+// clock text passed in, so test/machine.test.js can run it.
+function machineHeadline(m, clock) {
+  if (m.state === 'stopped') return 'Hibearnate is not running';
+  if (m.state === 'silent') return 'Hibearnate has not answered since ' + clock(m.writtenAt);
+  const awake = m.effective === 'KeepWorking';
+  if (m.effective === 'None') return 'Hibearnate has not changed a setting yet';
+  if (m.mode === 'KeepWorking') return 'Keep Working: the laptop stays awake ' + (m.keepUntil ? 'until ' + clock(m.keepUntil) : 'until you switch it back');
+  if (m.mode === 'Auto' && awake) {
+    return 'Auto: awake ' + (m.busy ? 'for ' + m.busy : 'a little longer, nothing is busy now') +
+      (m.capAt ? ', until ' + clock(m.capAt) + ' at the latest' : '');
+  }
+  if (m.mode === 'Auto') return m.capped ? 'Auto: the time limit is reached, so the laptop can sleep' : 'Auto: nothing is busy, so the laptop can sleep';
+  return 'Away: closing the lid hibernates the laptop';
+}
+
+// The rows of the details, as [term, text]. Only what is known.
+function machineFacts(m, clock) {
+  const rows = [];
+  if (m.memory && m.memory.usedPercent !== null) {
+    rows.push(['Memory', m.memory.usedPercent + '% in use' + (m.memory.totalMb ? ' of ' + Math.round(m.memory.totalMb / 1024) + ' GB' : '') +
+      (m.memory.commitPercent !== null ? ', ' + m.memory.commitPercent + '% committed' : '')]);
+  }
+  if (m.disk && m.disk.freeGb !== null) {
+    rows.push(['Disk ' + m.disk.drive, m.disk.freeGb + ' GB free' + (m.disk.totalGb ? ' of ' + Math.round(m.disk.totalGb) + ' GB' : '')]);
+  }
+  if (m.batteryPercent !== null) rows.push(['Battery', m.batteryPercent + '%' + (m.onAC ? ', plugged in' : m.onAC === false ? ', not plugged in' : '')]);
+  if (m.screenOn) rows.push(['Screen', 'kept on']);
+  if (m.lastWakeAt) rows.push(['Last wake', clock(m.lastWakeAt)]);
+  if (m.lastSleep) rows.push(['Last sleep', (m.lastSleep.kind || 'sleep') + ' at ' + clock(m.lastSleep.at) + ', asked for by ' + m.lastSleep.text]);
+  if (m.thermalCount !== null && m.thermalDays) rows.push(['Heat', m.thermalCount + (m.thermalCount === 1 ? ' hibernate' : ' hibernates') + ' because of heat in ' + m.thermalDays + ' days']);
+  rows.push(['Reported', clock(m.writtenAt)]);
+  return rows;
+}
+
+// "14:10", or with the date when it is not today.
+function machineClock(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '?';
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? time
+    : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + time;
+}
+
+// Alert keys this page has seen, so each is announced once. null before the
+// first answer: what is already wrong at page load is on the page to read, and
+// is not news.
+let machineSeen = null;
+
+function renderMachine() {
+  const strip = document.getElementById('machineStrip');
+  const m = state.machine;
+  const show = !!m && ['running', 'stopped', 'silent'].includes(m.state);
+  strip.classList.toggle('hidden', !show);
+  if (!show) return;
+
+  // Text in place, never a rebuild of the <details>: it can be open, and its
+  // summary can have the focus.
+  const summary = document.getElementById('machineSummary');
+  const line = '🐻 ' + machineHeadline(m, machineClock);
+  if (summary.textContent !== line) summary.textContent = line;
+  const rows = machineFacts(m, machineClock);
+  const facts = document.getElementById('machineFacts');
+  const sig = JSON.stringify(rows);
+  if (facts.dataset.sig !== sig) {
+    facts.dataset.sig = sig;
+    facts.replaceChildren(...rows.map(([term, text]) => el('div', {}, [el('dt', { text: term }, []), el('dd', { text: text }, [])])));
+  }
+
+  const alerts = m.alerts || [];
+  renderMachineAlerts(alerts.filter((a) => !state.hiddenAlerts.has(alertKey(a))));
+
+  const fresh = machineSeen === null ? [] : alerts.filter((a) => !machineSeen.has(alertKey(a)));
+  if (fresh.length) {
+    document.getElementById('machineAnnounce').textContent = 'Laptop warning: ' + fresh.map((a) => a.text).join(' ');
+    // Hibearnate shows its own notifications. That it is gone is the one thing
+    // it cannot say, so this is the only one the page shows for it.
+    const gone = fresh.find((a) => a.id === 'hibearnate-gone');
+    if (gone) notifyMachine(gone);
+  }
+  machineSeen = new Set(alerts.map(alertKey));
+}
+
+function renderMachineAlerts(alerts) {
+  const list = document.getElementById('machineAlerts');
+  // The same guard as the project list: a rebuild takes the focus off a Hide
+  // button, so there is none unless something changed.
+  const sig = JSON.stringify(alerts);
+  if (list.dataset.sig === sig) return;
+  const active = document.activeElement;
+  const focused = active && list.contains(active) ? active.dataset.alertKey : null;
+  list.dataset.sig = sig;
+  list.classList.toggle('hidden', !alerts.length);
+  list.replaceChildren(...alerts.map((a) => {
+    const hide = el('button', { type: 'button', class: 'small ghost', 'data-alert-key': alertKey(a), 'aria-label': 'Hide this warning: ' + a.text, text: 'Hide' }, []);
+    hide.addEventListener('click', () => {
+      state.hiddenAlerts.add(alertKey(a));
+      savePrefs();
+      renderMachine();
+      // The button is gone. The next warning, or the line under the list.
+      (document.querySelector('#machineAlerts button') || document.getElementById('machineSummary')).focus();
+    });
+    return el('li', { class: 'm-alert ' + (a.level === 'critical' ? 'critical' : 'warning') }, [
+      el('span', { 'aria-hidden': 'true', text: a.level === 'critical' ? '⛔' : '⚠' }, []),
+      el('span', { class: 'visually-hidden', text: a.level === 'critical' ? 'Problem:' : 'Warning:' }, []),
+      el('span', { class: 'm-text', text: a.text }, []),
+      hide,
+    ]);
+  }));
+  if (focused) {
+    const again = Array.from(list.querySelectorAll('button')).find((b) => b.dataset.alertKey === focused);
+    (again || document.getElementById('machineSummary')).focus();
+  }
+}
+
+function notifyMachine(alert) {
+  if (!state.notify || typeof Notification === 'undefined' || Notification.permission !== 'granted' || document.hasFocus()) return;
+  try {
+    // The tag makes one notification of the ones from several open tabs.
+    const n = new Notification('Hibearnate stopped', { body: alert.text, tag: 'machine-' + alert.id });
+    n.onclick = () => window.focus();
+  } catch (_) { /* notifications unavailable */ }
+}
+
 // The pages the strip links to, checked against Anthropic's docs and help
 // center (2026-10-26); status.anthropic.com now 301s to status.claude.com.
 // Constants rather than settings: they are the same for every account.
@@ -5583,7 +5727,7 @@ async function readEventStream(path, body, onEvent, signal) {
 const SIDE_COVERS = window.matchMedia('(max-width: 900px)');
 // What the panel covers at that width: everything on the page but the panel
 // itself and the dialogs (which open in the top layer, above it).
-const SIDE_BEHIND = ['.skip-link', 'header.topbar', '#usageStrip', '#viewPanels'];
+const SIDE_BEHIND = ['.skip-link', 'header.topbar', '#usageStrip', '#machineStrip', '#viewPanels'];
 
 function syncSidePanels() {
   ext.panels.forEach((p) => {

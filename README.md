@@ -1238,6 +1238,25 @@ To turn this off, set the environment variable `AGENT_STATUS_HIBEARNATE` to `0`,
 
 If you run a test copy of the server on a different port, turn this off for that copy. The copy reports the busy cards on its own board, and it can keep the laptop awake.
 
+### The laptop strip
+
+Hibearnate also reports to the dashboard. The strip below the usage meters shows one line, with a bear. It tells you if the laptop stays awake, and why. For example: "Auto: awake for the agent dashboard, until 14:10 at the latest".
+
+Click the line to see the details:
+
+- The memory, the free disk space and the battery.
+- The time of the last wake.
+- The last sleep, and who asked for it: the lid, an idle timer, heat, Hibearnate or a different program.
+- The number of times that the laptop hibernated because of heat.
+
+If there is a problem, a warning shows above the line. Hibearnate finds most of the problems. Its readme has the list. Click **Hide** to hide a warning. If the problem ends and comes back, the warning shows again.
+
+The dashboard adds one warning: **Hibearnate stopped without a clean exit**. Hibearnate cannot report this itself. If it kept the laptop awake at that time, the lid does nothing until you start Hibearnate again, and the laptop can stay on in a bag. The warning shows when the report is more than 3 minutes old and stays old for 2 minutes. If **notify me** is on, the browser also shows a notification.
+
+The strip shows only on Windows, and only if Hibearnate writes the report. An old version of Hibearnate does not write it. The server reads the report from `%LOCALAPPDATA%\Hibearnate\status.json`. It only reads. To change the mode, use the tray menu of Hibearnate. `AGENT_STATUS_HIBEARNATE=0` also turns the strip off.
+
+`GET /api/machine` returns the same data. `state` is `running`, `stopped` (a clean exit), `silent` (no report, without a clean exit), `absent` (no report file) or `off`.
+
 ### Choose the watched columns
 
 Open **⚙ Settings**. Under **Keep the laptop awake (Hibearnate)**, tick each column that counts as busy. The list shows all columns in board order. **Done** is not in the list, and a card in **Done** is never busy.
@@ -1362,6 +1381,8 @@ module.exports.activate = function (api) {
 | `api.read.issueNotes(id)` | The linked sessions of one item, with their card text. |
 | `api.read.issueMeta()` | The status, severity and bounty tables. |
 | `api.read.settings()` | All the server settings. The permissions of each extension are included. |
+| `api.read.machine()` | The laptop, as Hibearnate reports it. The same data as `GET /api/machine`. |
+| `api.read.usage()` | The last usage limits that the server read. It does not start a new read. |
 | `api.read.canReadSecurity()` | `true` if the extension has the permission to read security items. |
 | `api.write.allowed()` | `true` if the extension has the permission to change cards and items by itself. |
 | `api.write.moveCard(id, column)` | Moves a card to a column. It refuses a move to **Done**, and a move of a card that is in **Done**. |
@@ -1476,6 +1497,7 @@ lib/origin.js        the Origin + Host gate on every write
 lib/project-meta.js  checks for the edit dialog (name, links, keywords, note)
 lib/pending-ends.js  SessionEnd markers written when the server cannot take the end
 lib/hibearnate.js    the busy report for Hibearnate (Windows only)
+lib/machine.js       reads the status report of Hibearnate (Windows only)
 lib/issues.js        the Issues tab: field checks and data/issues.json
 lib/search.js        the search over cards, issue items and projects
 lib/extensions.js    finds, starts and stops extensions, and gives each its API

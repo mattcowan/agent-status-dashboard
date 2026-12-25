@@ -70,6 +70,7 @@ const STUB_SERVER = [
   '    ids: api.read.issues().map((i) => i.id), canReadSecurity: api.read.canReadSecurity(),',
   "    secret: api.read.issue('sec-one'), bug: api.read.issue('bug-one'), notes: api.read.issueNotes('sec-one'),",
   '  }));',
+  "  api.route('GET', '/laptop', (ctx) => { const m = api.read.machine(); m.alerts.push(1); ctx.json(200, { machine: api.read.machine(), usage: api.read.usage() }); });",
   "  api.route('POST', '/move', async (ctx) => { const b = await ctx.body(); ctx.json(200, api.write.moveCard(b.id, b.column)); });",
   "  api.route('POST', '/note', async (ctx) => { const b = await ctx.body(); ctx.json(200, api.write.setCardNote(b.id, b.text)); });",
   "  api.route('POST', '/issue', async (ctx) => { const b = await ctx.body(); ctx.json(200, api.write.updateIssue(b.id, b.patch)); });",
@@ -248,6 +249,7 @@ test.before(async () => {
     repo: { webUrl: () => null, webUrlAsync: async () => null },
     skipPrompts: { hasPendingSkip: () => false },
     background: false,
+    machine: { read: () => ({ state: 'running', alerts: [] }), tick: () => false },
     extensions: {
       dir: extDir,
       dataDir: dataDir,
@@ -437,6 +439,12 @@ test('what an extension reads is a copy: changing it changes nothing on the boar
   assert.strictEqual(store.getCard('card-a').column, 'working');
   assert.ok(r.json.columns.some((c) => c.key === 'done'));
   assert.strictEqual(r.json.one.archived, false);
+});
+
+test('an extension reads the laptop and the usage as copies', async () => {
+  const r = await request('GET', '/api/ext/stub/laptop');
+  assert.strictEqual(r.status, 200, r.text);
+  assert.deepStrictEqual(r.json, { machine: { state: 'running', alerts: [] }, usage: {} });
 });
 
 test('security items are left out of every read until the user allows them for that extension', async () => {

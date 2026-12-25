@@ -179,6 +179,25 @@ lib/hibearnate.js    the busy lease that tells Hibearnate (a Windows tray
                      a deleted "Merging" re-created later would otherwise
                      come back watched (or with its old window). Done never
                      counts, whatever is stored.
+lib/machine.js       the other direction: what Hibearnate reports about the
+                     laptop, read from %LOCALAPPDATA%\Hibearnate\status.json
+                     (the format is in Hibearnate's readme). GET /api/machine,
+                     api.read.machine() and the laptop strip. Read only, and
+                     no route may ever change a power mode. clean() checks
+                     every field, because the values reach the page, an
+                     extension and a prompt. The one thing it adds is "it is
+                     gone" (state 'silent'): a Hibearnate that is killed in
+                     Keep Working leaves a lid that does nothing. That is
+                     counted in ticks of this process (SILENT_TICKS), not by
+                     the clock alone, because no tick runs while the laptop
+                     sleeps: right after a wake the file is hours old and all
+                     is well. tick() broadcasts 'changed' for a new state,
+                     mode or alert, never for a number that moves.
+                     On the page renderMachine() writes text in place and
+                     rebuilds only what changed, for the reason in "A
+                     re-render must not rebuild a control that is open". The
+                     live region is #machineAnnounce, apart from the list,
+                     which has buttons.
 lib/issues.js        the Issues tab (issue #48): bugs, upstream bugs and
                      security reports sessions find. Its OWN store and file
                      (data/issues.json), deliberately not part of lib/store.js:

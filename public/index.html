@@ -168,6 +168,19 @@
 
   <div id="usageStrip" class="usage-strip hidden"></div>
 
+  <!-- What Hibearnate reports about the laptop (renderMachine() in app.js).
+       Hidden until there is a report, so it takes no room on a machine
+       without Hibearnate. The announcer is apart from the list: the list has
+       buttons, and a live region would read them too. -->
+  <section id="machineStrip" class="machine-strip hidden" aria-label="Laptop">
+    <ul id="machineAlerts" class="m-alerts hidden" aria-label="Laptop warnings"></ul>
+    <details id="machineDetails">
+      <summary id="machineSummary"></summary>
+      <dl id="machineFacts" class="m-facts"></dl>
+    </details>
+  </section>
+  <p id="machineAnnounce" class="visually-hidden" role="status"></p>
+
   <!-- One <main> holding all three panels, rather than role=tabpanel on <main>
        itself: that would override the landmark and leave the page with none. -->
   <main id="viewPanels" class="views" tabindex="-1">

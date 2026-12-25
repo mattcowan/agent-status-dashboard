@@ -178,12 +178,13 @@ test('the List/Board choice is checked when it is read', () => {
 test('the List/Board choice is written with the other preferences', () => {
   let saved = null;
   const ctx = page(['savePrefs'], {
-    state: { cards: [], expanded: new Set(), issueLayout: 'board' },
+    state: { cards: [], expanded: new Set(), hiddenAlerts: new Set(['battery 2026-03-02']), issueLayout: 'board' },
     localStorage: { setItem: (k, v) => { saved = JSON.parse(v); } },
     PREFS_KEY: 'k', ext: {},
   });
   ctx.savePrefs();
   assert.strictEqual(saved.issueLayout, 'board');
+  assert.deepStrictEqual(saved.hiddenAlerts, ['battery 2026-03-02']);
 });
 
 // ---------- what a move writes ----------
